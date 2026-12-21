@@ -39,3 +39,9 @@ openidea-plugin link .
 ```
 
 Then open **Settings › Plugins** in OpenIDEA and allow `project.read`.
+
+## Design note: Tool Window vs. Project View Pane
+
+OpenIDEA API 1.21 introduces `[[contributes.projectViewPanes]]` (`wit/project-view.wit`), which adds a custom pane to the built-in **Project** dropdown. However, its `modify_children` hook operates strictly on the **direct children** of each real directory and keeps omitted native children in place — it cannot flatten nested paths like `app/src/main/res` or `app/src/main/AndroidManifest.xml` up to the module root.
+
+This plugin intentionally uses a dedicated `[[contributes.views]]` tool window instead so it can present the full Android Studio layout (`manifests`, `kotlin+java`, `res`, and `Gradle Scripts`) at the top level.
