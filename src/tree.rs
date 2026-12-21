@@ -38,11 +38,7 @@ fn is_ignored(rel: &str) -> bool {
 }
 
 /// Detect Android modules and group project files into Android Studio sections.
-pub fn build_model(paths: &[String]) -> AndroidTreeModel {
-    build_model_with_root(paths, "")
-}
-
-/// Same as [`build_model`], but strips `project_root` from absolute paths returned by the host.
+/// Strips `project_root` from absolute paths returned by the host.
 pub fn build_model_with_root(paths: &[String], project_root: &str) -> AndroidTreeModel {
     let root_norm = norm(project_root);
     let root_prefix = if root_norm.is_empty() {
@@ -272,6 +268,80 @@ pub fn default_expanded(model: &AndroidTreeModel) -> BTreeSet<String> {
     set
 }
 
+/// Map a file path to its corresponding built-in OpenIDEA icon name.
+pub fn icon_for_file(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+
+    if name == "androidmanifest.xml" {
+        return "file-manifest";
+    }
+    if name.ends_with(".gradle.kts") {
+        return "file-gradle-kts";
+    }
+    if name.ends_with(".gradle") {
+        return "file-gradle";
+    }
+    if name.ends_with(".kt") {
+        return "file-kotlin";
+    }
+    if name.ends_with(".kts") {
+        return "file-kotlin-script";
+    }
+    if name.ends_with(".java") {
+        return "file-java";
+    }
+    if name.ends_with(".xml") {
+        return "file-xml";
+    }
+    if name.ends_with(".xsd") {
+        return "file-xsd";
+    }
+    if name.ends_with(".toml") {
+        return "file-toml";
+    }
+    if name.ends_with(".properties") {
+        return "file-properties";
+    }
+    if name.ends_with(".pro") || name.ends_with(".cfg") {
+        return "file-config";
+    }
+    if name.ends_with(".json") {
+        return "file-json";
+    }
+    if name.ends_with(".yaml") || name.ends_with(".yml") {
+        return "file-yaml";
+    }
+    if name.ends_with(".png")
+        || name.ends_with(".jpg")
+        || name.ends_with(".jpeg")
+        || name.ends_with(".webp")
+        || name.ends_with(".gif")
+        || name.ends_with(".svg")
+    {
+        return "file-image";
+    }
+    if name.ends_with(".ttf") || name.ends_with(".otf") || name.ends_with(".woff") || name.ends_with(".woff2") {
+        return "file-font";
+    }
+    if name.ends_with(".md") {
+        return "file-md";
+    }
+    if name.ends_with(".txt") {
+        return "file-text";
+    }
+    if name.ends_with(".proto") || name.ends_with(".aidl") {
+        return "file-proto";
+    }
+    if name.ends_with(".jar") || name.ends_with(".aar") || name.ends_with(".zip") {
+        return "file-archive";
+    }
+    if name.ends_with(".so") || name.ends_with(".class") {
+        return "file-binary";
+    }
+    "file"
+}
+
 /// Render the `AndroidTreeModel` into a flat list of `TreeItem`s honoring `expanded`.
 pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec<TreeItem> {
     let mut items = Vec::new();
@@ -284,7 +354,7 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
         };
         let mod_key = format!("mod:{}", if m.path.is_empty() { "root" } else { &m.path });
         let mod_open = expanded.contains(&mod_key);
-        items.push(TreeItem::new(&mod_key, &mod_name).icon("folder").expandable(mod_open));
+        items.push(TreeItem::new(&mod_key, &mod_name).icon("module").expandable(mod_open));
 
         if !mod_open {
             continue;
@@ -300,7 +370,7 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
                     items.push(
                         TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), label)
                             .parent(&k)
-                            .icon("file"),
+                            .icon(icon_for_file(rel)),
                     );
                 }
             }
@@ -310,7 +380,7 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
         if !m.sources.is_empty() || !m.test_sources.is_empty() {
             let k = format!("{mod_key}/src");
             let open = expanded.contains(&k);
-            items.push(TreeItem::new(&k, "kotlin+java").parent(&mod_key).icon("folder").expandable(open));
+            items.push(TreeItem::new(&k, "kotlin+java").parent(&mod_key).icon("folder-source").expandable(open));
             if open {
                 for (pkg, files) in &m.sources {
                     let pk = format!("{k}/pkg:{pkg}");
@@ -318,7 +388,7 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
                     items.push(
                         TreeItem::new(&pk, pkg)
                             .parent(&k)
-                            .icon("folder")
+                            .icon("package")
                             .detail(&files.len().to_string())
                             .expandable(pkg_open),
                     );
@@ -327,7 +397,7 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
                             items.push(
                                 TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), fname)
                                     .parent(&pk)
-                                    .icon("file"),
+                                    .icon(icon_for_file(rel)),
                             );
                         }
                     }
@@ -338,7 +408,7 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
                     items.push(
                         TreeItem::new(&pk, pkg)
                             .parent(&k)
-                            .icon("folder")
+                            .icon("folder-test")
                             .detail(&files.len().to_string())
                             .expandable(pkg_open),
                     );
@@ -347,7 +417,7 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
                             items.push(
                                 TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), fname)
                                     .parent(&pk)
-                                    .icon("file"),
+                                    .icon(icon_for_file(rel)),
                             );
                         }
                     }
@@ -359,7 +429,7 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
         if !m.res.is_empty() {
             let k = format!("{mod_key}/res");
             let open = expanded.contains(&k);
-            items.push(TreeItem::new(&k, "res").parent(&mod_key).icon("folder").expandable(open));
+            items.push(TreeItem::new(&k, "res").parent(&mod_key).icon("folder-resources").expandable(open));
             if open {
                 for (group, files) in &m.res {
                     let gk = format!("{k}/dir:{group}");
@@ -376,7 +446,7 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
                             items.push(
                                 TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), fname)
                                     .parent(&gk)
-                                    .icon("file"),
+                                    .icon(icon_for_file(rel)),
                             );
                         }
                     }
@@ -389,13 +459,13 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
     if !model.gradle_scripts.is_empty() {
         let gk = "gradle";
         let open = expanded.contains(gk);
-        items.push(TreeItem::new(gk, "Gradle Scripts").icon("folder").expandable(open));
+        items.push(TreeItem::new(gk, "Gradle Scripts").icon("file-gradle").expandable(open));
         if open {
             for (label, detail, rel) in &model.gradle_scripts {
                 items.push(
                     TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), label)
                         .parent(gk)
-                        .icon("file")
+                        .icon(icon_for_file(rel))
                         .detail(detail),
                 );
             }

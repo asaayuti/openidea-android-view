@@ -237,4 +237,18 @@ mod tests {
         assert_eq!(model.modules.len(), 1);
         assert!(model.modules[0].sources.is_empty());
     }
+
+    #[test]
+    fn assigns_distinct_icons_by_file_type() {
+        assert_eq!(tree::icon_for_file("app/src/main/AndroidManifest.xml"), "file-manifest");
+        assert_eq!(tree::icon_for_file("app/src/main/kotlin/Main.kt"), "file-kotlin");
+        assert_eq!(tree::icon_for_file("app/src/main/java/Main.java"), "file-java");
+        assert_eq!(tree::icon_for_file("app/build.gradle.kts"), "file-gradle-kts");
+        assert_eq!(tree::icon_for_file("app/build.gradle"), "file-gradle");
+        assert_eq!(tree::icon_for_file("gradle/libs.versions.toml"), "file-toml");
+        assert_eq!(tree::icon_for_file("gradle.properties"), "file-properties");
+        assert_eq!(tree::icon_for_file("app/proguard-rules.pro"), "file-config");
+        assert_eq!(tree::icon_for_file("app/src/main/res/values/strings.xml"), "file-xml");
+        assert_eq!(tree::icon_for_file("app/src/main/res/drawable/logo.png"), "file-image");
+    }
 }

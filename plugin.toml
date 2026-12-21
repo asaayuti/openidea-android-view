@@ -1,10 +1,11 @@
 id = "sayuti.android-view"
 name = "Android View"
-version = "0.1.1"
+version = "0.1.2"
 description = "Android Studio-style project tree tool window (manifests, kotlin+java, res, Gradle Scripts)."
 authors = ["sayuti"]
 categories = ["tools"]
-engines.openidea = "^1.0"
+icon = "icon.svg"
+engines.openidea = "^1.2"
 wasm = "dist/plugin.wasm"
 activation = ["on-view:android-project"]
 
