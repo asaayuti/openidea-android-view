@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use openidea_plugin::views::{Body, Button, View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
 
-use crate::tree::{AndroidTreeModel, build_model, default_expanded, file_path_from_key, render_tree};
+use crate::tree::{AndroidTreeModel, build_model_with_root, default_expanded, file_path_from_key, render_tree};
 
 const VIEW_ID: &str = "android-project";
 const MAX_FILES: u32 = 4096;
@@ -31,7 +31,7 @@ impl Main {
         let root_changed = self.cached_root.as_deref() != Some(root.as_str());
         if force_refresh || root_changed || self.model.is_none() {
             let files = project.find_files("**/*", MAX_FILES)?;
-            let model = build_model(&files);
+            let model = build_model_with_root(&files, &root);
             if root_changed || self.expanded.is_empty() {
                 self.expanded = default_expanded(&model);
             }
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn groups_android_module_and_gradle_scripts() {
-        let model = build_model(&sample_files());
+        let model = build_model_with_root(&sample_files(), "");
         assert_eq!(model.modules.len(), 1);
         let app = &model.modules[0];
         assert_eq!(app.path, "app");
@@ -214,13 +214,26 @@ mod tests {
     }
 
     #[test]
+    fn strips_absolute_project_root_from_paths() {
+        let root = "/home/sayuti/Documents/projects/android/tagihanku";
+        let files: Vec<String> = sample_files()
+            .into_iter()
+            .map(|p| format!("{root}/{p}"))
+            .collect();
+        let model = build_model_with_root(&files, root);
+        assert_eq!(model.modules.len(), 1);
+        assert_eq!(model.modules[0].path, "app");
+        assert_eq!(model.gradle_scripts.len(), 8);
+    }
+
+    #[test]
     fn ignores_build_and_hidden_dirs() {
         let files = vec![
             "app/build/generated/R.java".to_string(),
             ".gradle/cache.bin".to_string(),
             "app/src/main/AndroidManifest.xml".to_string(),
         ];
-        let model = build_model(&files);
+        let model = build_model_with_root(&files, "");
         assert_eq!(model.modules.len(), 1);
         assert!(model.modules[0].sources.is_empty());
     }

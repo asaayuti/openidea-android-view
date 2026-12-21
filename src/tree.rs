@@ -39,9 +39,29 @@ fn is_ignored(rel: &str) -> bool {
 
 /// Detect Android modules and group project files into Android Studio sections.
 pub fn build_model(paths: &[String]) -> AndroidTreeModel {
+    build_model_with_root(paths, "")
+}
+
+/// Same as [`build_model`], but strips `project_root` from absolute paths returned by the host.
+pub fn build_model_with_root(paths: &[String], project_root: &str) -> AndroidTreeModel {
+    let root_norm = norm(project_root);
+    let root_prefix = if root_norm.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", root_norm.trim_end_matches('/'))
+    };
+
     let mut clean: Vec<String> = paths
         .iter()
-        .map(|p| norm(p))
+        .map(|p| {
+            let n = norm(p);
+            if !root_prefix.is_empty() {
+                if let Some(stripped) = n.strip_prefix(&root_prefix) {
+                    return stripped.to_string();
+                }
+            }
+            n
+        })
         .filter(|p| !p.is_empty() && !is_ignored(p))
         .collect();
     clean.sort();
