@@ -1,6 +1,6 @@
 id = "sayuti.android-view"
 name = "Android View"
-version = "0.1.7"
+version = "0.1.8"
 description = "Android Studio-style project tree tool window (manifests, kotlin+java, res, Gradle Scripts)."
 authors = ["sayuti"]
 categories = ["tools"]
@@ -15,7 +15,7 @@ required = ["project.read", "editor.read"]
 [[contributes.views]]
 id = "android-project"
 title = "Android"
-icon = "project-android"
+icon = "icon.svg"
 location = "left"
 
 [[contributes.commands]]
