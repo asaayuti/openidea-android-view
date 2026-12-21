@@ -1,6 +1,6 @@
 id = "sayuti.android-view"
 name = "Android View"
-version = "0.1.3"
+version = "0.1.4"
 description = "Android Studio-style project tree tool window (manifests, kotlin+java, res, Gradle Scripts)."
 authors = ["sayuti"]
 categories = ["tools"]

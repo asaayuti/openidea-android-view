@@ -13,11 +13,22 @@ use crate::tree::{AndroidTreeModel, all_expanded, build_model_with_root, default
 const VIEW_ID: &str = "android-project";
 const MAX_FILES: u32 = 4096;
 
-#[derive(Default)]
 pub struct Main {
     cached_root: Option<String>,
     model: Option<AndroidTreeModel>,
     expanded: BTreeSet<String>,
+    compact_packages: bool,
+}
+
+impl Default for Main {
+    fn default() -> Self {
+        Self {
+            cached_root: None,
+            model: None,
+            expanded: BTreeSet::new(),
+            compact_packages: true,
+        }
+    }
 }
 
 impl Main {
@@ -84,15 +95,22 @@ impl Views for Main {
 
         let mod_count = model.modules.len();
         let script_count = model.gradle_scripts.len();
-        let items = render_tree(model, &self.expanded);
+        let items = render_tree(model, &self.expanded, self.compact_packages);
         let status = format!(
             "{mod_count} module{} · {script_count} Gradle script{}",
             if mod_count == 1 { "" } else { "s" },
             if script_count == 1 { "" } else { "s" },
         );
 
+        let compact_label = if self.compact_packages {
+            "Uncompact Middle Packages"
+        } else {
+            "Compact Middle Packages"
+        };
+
         Ok(View::new(Body::Tree(items))
             .button(Button::new("refresh", "Refresh").icon("refresh"))
+            .button(Button::new("toggle-compact", compact_label).icon("package"))
             .button(Button::new("expand-all", "Expand All").icon("expand"))
             .button(Button::new("collapse-all", "Collapse All").icon("collapse"))
             .status(&status))
@@ -110,6 +128,10 @@ impl Views for Main {
                 }
                 "collapse-all" => {
                     self.expanded.clear();
+                    host::refresh_view(VIEW_ID);
+                }
+                "toggle-compact" => {
+                    self.compact_packages = !self.compact_packages;
                     host::refresh_view(VIEW_ID);
                 }
                 "expand-all" => {
@@ -194,17 +216,21 @@ mod tests {
         assert_eq!(model.gradle_scripts.len(), 8);
 
         let expanded = default_expanded(&model);
-        let items = render_tree(&model, &expanded);
-        assert!(items.iter().any(|i| i.label == "app"));
-        assert!(items.iter().any(|i| i.label == "manifests" && !i.expanded));
-        assert!(items.iter().any(|i| i.label == "kotlin" && i.expanded));
-        assert!(items.iter().any(|i| i.label == "id" && i.expanded));
-        assert!(items.iter().any(|i| i.label == "sayuti" && i.expanded));
-        assert!(items.iter().any(|i| i.label == "tagihanku" && i.expanded));
-        assert!(items.iter().any(|i| i.label == "MainActivity.kt"));
-        assert!(items.iter().any(|i| i.label == "id" && i.detail.as_deref() == Some("(test)")));
-        assert!(items.iter().any(|i| i.label == "res" && !i.expanded));
-        assert!(items.iter().any(|i| i.label == "Gradle Scripts" && !i.expanded));
+        let compact_items = render_tree(&model, &expanded, true);
+        assert!(compact_items.iter().any(|i| i.label == "app"));
+        assert!(compact_items.iter().any(|i| i.label == "manifests" && !i.expanded));
+        assert!(compact_items.iter().any(|i| i.label == "kotlin" && i.expanded));
+        assert!(compact_items.iter().any(|i| i.label == "id.sayuti.tagihanku" && i.expanded));
+        assert!(compact_items.iter().any(|i| i.label == "MainActivity.kt"));
+        assert!(compact_items.iter().any(|i| i.label == "id.sayuti.tagihanku" && i.detail.as_deref() == Some("(test)")));
+        assert!(compact_items.iter().any(|i| i.label == "res" && !i.expanded));
+        assert!(compact_items.iter().any(|i| i.label == "Gradle Scripts" && !i.expanded));
+
+        let nested_items = render_tree(&model, &expanded, false);
+        assert!(nested_items.iter().any(|i| i.label == "id" && i.expanded));
+        assert!(nested_items.iter().any(|i| i.label == "sayuti" && i.expanded));
+        assert!(nested_items.iter().any(|i| i.label == "tagihanku" && i.expanded));
+        assert!(nested_items.iter().any(|i| i.label == "id" && i.detail.as_deref() == Some("(test)")));
     }
 
     #[test]

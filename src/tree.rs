@@ -441,18 +441,38 @@ pub fn icon_for_file(path: &str) -> &'static str {
     "file"
 }
 
+fn compact_chain<'a>(
+    name: &str,
+    node: &'a DirNode,
+    parent_key: &str,
+    compact: bool,
+) -> (String, String, &'a DirNode) {
+    let mut label = name.to_string();
+    let mut key = format!("{parent_key}/{name}");
+    let mut cur = node;
+    while compact && cur.dirs.len() == 1 && cur.files.is_empty() {
+        let (next_name, next_child) = cur.dirs.iter().next().unwrap();
+        label.push('.');
+        label.push_str(next_name);
+        key = format!("{key}/{next_name}");
+        cur = next_child;
+    }
+    (label, key, cur)
+}
+
 fn render_dir_node(
     node: &DirNode,
     parent_key: &str,
     dir_icon: &str,
     top_detail: Option<&str>,
+    compact: bool,
     expanded: &BTreeSet<String>,
     items: &mut Vec<TreeItem>,
 ) {
     for (name, child) in &node.dirs {
-        let key = format!("{parent_key}/{name}");
+        let (label, key, target) = compact_chain(name, child, parent_key, compact);
         let open = expanded.contains(&key);
-        let mut item = TreeItem::new(&key, name)
+        let mut item = TreeItem::new(&key, &label)
             .parent(parent_key)
             .icon(dir_icon)
             .expandable(open);
@@ -461,7 +481,7 @@ fn render_dir_node(
         }
         items.push(item);
         if open {
-            render_dir_node(child, &key, dir_icon, None, expanded, items);
+            render_dir_node(target, &key, dir_icon, None, compact, expanded, items);
         }
     }
     for (fname, rel) in &node.files {
@@ -473,8 +493,9 @@ fn render_dir_node(
     }
 }
 
-/// Render the `AndroidTreeModel` into a flat list of `TreeItem`s honoring `expanded`.
-pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec<TreeItem> {
+/// Render the `AndroidTreeModel` into a flat list of `TreeItem`s honoring `expanded`
+/// and `compact_packages` (Android Studio's Compact Middle Packages).
+pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compact_packages: bool) -> Vec<TreeItem> {
     let mut items = Vec::new();
 
     for m in &model.modules {
@@ -518,23 +539,23 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
                     .expandable(open),
             );
             if open {
-                render_dir_node(&m.main_src, &k, "package", None, expanded, &mut items);
+                render_dir_node(&m.main_src, &k, "package", None, compact_packages, expanded, &mut items);
                 for (source_set, tree) in &m.test_src {
                     if !tree.is_empty() {
                         let detail = format!("({source_set})");
                         let key_prefix = format!("{k}/set:{source_set}");
                         for (name, child) in &tree.dirs {
-                            let key = format!("{key_prefix}/{name}");
+                            let (label, key, target) = compact_chain(name, child, &key_prefix, compact_packages);
                             let child_open = expanded.contains(&key);
                             items.push(
-                                TreeItem::new(&key, name)
+                                TreeItem::new(&key, &label)
                                     .parent(&k)
                                     .icon("folder-test")
                                     .detail(&detail)
                                     .expandable(child_open),
                             );
                             if child_open {
-                                render_dir_node(child, &key, "package", None, expanded, &mut items);
+                                render_dir_node(target, &key, "package", None, compact_packages, expanded, &mut items);
                             }
                         }
                         for (fname, rel) in &tree.files {
@@ -556,7 +577,7 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
             let open = expanded.contains(&k);
             items.push(TreeItem::new(&k, "res").parent(&mk).icon("folder-resources").expandable(open));
             if open {
-                render_dir_node(&m.res, &k, "folder", None, expanded, &mut items);
+                render_dir_node(&m.res, &k, "folder", None, false, expanded, &mut items);
             }
         }
     }
