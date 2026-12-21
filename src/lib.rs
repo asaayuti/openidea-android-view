@@ -157,10 +157,10 @@ impl Views for Main {
 
         Ok(View::new(Body::Tree(items))
             .button(Button::new("refresh", "Refresh").icon("refresh"))
-            .button(Button::new("select-opened-file", "Select Opened File").icon("autoscroll-from-source"))
+            .button(Button::new("select-opened-file", "Select Opened File").icon("locate"))
             .button(Button::new("toggle-compact", compact_label).icon("package"))
-            .button(Button::new("expand-all", "Expand All").icon("expand"))
-            .button(Button::new("collapse-all", "Collapse All").icon("collapse"))
+            .button(Button::new("expand-all", "Expand All").icon("expand-all"))
+            .button(Button::new("collapse-all", "Collapse All").icon("collapse-all"))
             .status(&status))
     }
 
