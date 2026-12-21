@@ -36,14 +36,6 @@ impl DirNode {
         }
     }
 
-    fn collect_dir_keys(&self, parent_key: &str, out: &mut BTreeSet<String>) {
-        for (name, child) in &self.dirs {
-            let key = format!("{parent_key}/{name}");
-            out.insert(key.clone());
-            child.collect_dir_keys(&key, out);
-        }
-    }
-
     /// Expand single-child package chain (e.g. `id` -> `sayuti` -> `tagihanku`) so
     /// the initial tree opens straight to the app's root package like Android Studio.
     fn expand_single_chain(&self, parent_key: &str, out: &mut BTreeSet<String>) {
@@ -418,31 +410,118 @@ pub fn default_expanded(model: &AndroidTreeModel) -> BTreeSet<String> {
     set
 }
 
-/// Every expandable folder key in the model (used by Expand All).
-pub fn all_expanded(model: &AndroidTreeModel) -> BTreeSet<String> {
-    let mut set = BTreeSet::new();
+fn collect_compact_keys(node: &DirNode, parent_key: &str, compact: bool, out: &mut BTreeSet<String>) {
+    for (name, child) in &node.dirs {
+        let (_, key, target) = compact_chain(name, child, parent_key, compact);
+        out.insert(key.clone());
+        collect_compact_keys(target, &key, compact, out);
+    }
+}
+
+/// Expand the selected folder key and all of its descendant folders (honoring `compact_packages`).
+/// Returns `true` if `selected_key` matched a known folder in the model.
+pub fn expand_subtree(
+    model: &AndroidTreeModel,
+    selected_key: &str,
+    compact_packages: bool,
+    expanded: &mut BTreeSet<String>,
+) -> bool {
+    if selected_key == "gradle" {
+        if !model.gradle_scripts.is_empty() {
+            expanded.insert("gradle".to_string());
+            return true;
+        }
+        return false;
+    }
+
     for m in &model.modules {
         let mk = module_key(&m.path);
-        set.insert(mk.clone());
-        if !m.manifests.is_empty() {
-            set.insert(format!("{mk}/manifests"));
+        if selected_key == mk {
+            expanded.insert(mk.clone());
+            if !m.manifests.is_empty() {
+                expanded.insert(format!("{mk}/manifests"));
+            }
+            let src_key = format!("{mk}/src");
+            if !m.main_src.is_empty() || !m.test_src.is_empty() {
+                expanded.insert(src_key.clone());
+                collect_compact_keys(&m.main_src, &src_key, compact_packages, expanded);
+                for (source_set, tree) in &m.test_src {
+                    collect_compact_keys(tree, &format!("{src_key}/set:{source_set}"), compact_packages, expanded);
+                }
+            }
+            if !m.res.is_empty() {
+                let rk = format!("{mk}/res");
+                expanded.insert(rk.clone());
+                collect_compact_keys(&m.res, &rk, false, expanded);
+            }
+            return true;
         }
+
+        if selected_key == format!("{mk}/manifests") {
+            if !m.manifests.is_empty() {
+                expanded.insert(selected_key.to_string());
+                return true;
+            }
+            return false;
+        }
+
         let src_key = format!("{mk}/src");
-        set.insert(src_key.clone());
-        m.main_src.collect_dir_keys(&src_key, &mut set);
+        if selected_key == src_key {
+            expanded.insert(src_key.clone());
+            collect_compact_keys(&m.main_src, &src_key, compact_packages, expanded);
+            for (source_set, tree) in &m.test_src {
+                collect_compact_keys(tree, &format!("{src_key}/set:{source_set}"), compact_packages, expanded);
+            }
+            return true;
+        }
+
+        if let Some(target) = find_dir_by_key(&m.main_src, &src_key, selected_key, compact_packages) {
+            expanded.insert(selected_key.to_string());
+            collect_compact_keys(target, selected_key, compact_packages, expanded);
+            return true;
+        }
+
         for (source_set, tree) in &m.test_src {
-            tree.collect_dir_keys(&format!("{src_key}/set:{source_set}"), &mut set);
+            let key_prefix = format!("{src_key}/set:{source_set}");
+            if let Some(target) = find_dir_by_key(tree, &key_prefix, selected_key, compact_packages) {
+                expanded.insert(selected_key.to_string());
+                collect_compact_keys(target, selected_key, compact_packages, expanded);
+                return true;
+            }
         }
-        if !m.res.is_empty() {
-            let rk = format!("{mk}/res");
-            set.insert(rk.clone());
-            m.res.collect_dir_keys(&rk, &mut set);
+
+        let res_key = format!("{mk}/res");
+        if selected_key == res_key {
+            expanded.insert(res_key.clone());
+            collect_compact_keys(&m.res, &res_key, false, expanded);
+            return true;
+        }
+        if let Some(target) = find_dir_by_key(&m.res, &res_key, selected_key, false) {
+            expanded.insert(selected_key.to_string());
+            collect_compact_keys(target, selected_key, false, expanded);
+            return true;
         }
     }
-    if !model.gradle_scripts.is_empty() {
-        set.insert("gradle".to_string());
+
+    false
+}
+
+fn find_dir_by_key<'a>(
+    node: &'a DirNode,
+    parent_key: &str,
+    target_key: &str,
+    compact: bool,
+) -> Option<&'a DirNode> {
+    for (name, child) in &node.dirs {
+        let (_, key, target) = compact_chain(name, child, parent_key, compact);
+        if key == target_key {
+            return Some(target);
+        }
+        if let Some(found) = find_dir_by_key(target, &key, target_key, compact) {
+            return Some(found);
+        }
     }
-    set
+    None
 }
 
 /// Map a file path to its corresponding built-in OpenIDEA icon name.

@@ -9,7 +9,7 @@ use openidea_plugin::views::{Body, Button, View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
 
 use crate::tree::{
-    AndroidTreeModel, all_expanded, ancestor_keys_for_file, build_model_with_root, default_expanded,
+    AndroidTreeModel, ancestor_keys_for_file, build_model_with_root, default_expanded, expand_subtree,
     file_path_from_key, relative_path, render_tree,
 };
 
@@ -21,6 +21,7 @@ pub struct Main {
     model: Option<AndroidTreeModel>,
     expanded: BTreeSet<String>,
     compact_packages: bool,
+    selected_key: Option<String>,
     status_note: Option<String>,
 }
 
@@ -31,6 +32,7 @@ impl Default for Main {
             model: None,
             expanded: BTreeSet::new(),
             compact_packages: true,
+            selected_key: None,
             status_note: None,
         }
     }
@@ -159,7 +161,7 @@ impl Views for Main {
             .button(Button::new("refresh", "Refresh").icon("refresh"))
             .button(Button::new("select-opened-file", "Select Opened File").icon("locate"))
             .button(Button::new("toggle-compact", compact_label).icon("package"))
-            .button(Button::new("expand-all", "Expand All").icon("expand-all"))
+            .button(Button::new("expand-selected", "Expand Selected").icon("expand-all"))
             .button(Button::new("collapse-all", "Collapse All").icon("collapse-all"))
             .status(&status))
     }
@@ -188,25 +190,46 @@ impl Views for Main {
                     self.compact_packages = !self.compact_packages;
                     host::refresh_view(VIEW_ID);
                 }
-                "expand-all" => {
+                "expand-selected" => {
                     if self.ensure_model(ctx, false)? {
-                        if let Some(model) = self.model.as_ref() {
-                            self.expanded = all_expanded(model);
+                        let key = self.selected_key.clone();
+                        match key {
+                            Some(sel) if file_path_from_key(&sel).is_some() => {
+                                self.status_note = Some("Select a folder to expand".into());
+                            }
+                            Some(sel) => {
+                                if let Some(model) = self.model.as_ref() {
+                                    if expand_subtree(model, &sel, self.compact_packages, &mut self.expanded) {
+                                        self.status_note = None;
+                                    } else {
+                                        self.status_note = Some("Select a folder to expand".into());
+                                    }
+                                }
+                            }
+                            None => {
+                                self.status_note = Some("Select a folder first".into());
+                            }
                         }
                     }
                     host::refresh_view(VIEW_ID);
                 }
                 _ => {}
             },
+            ViewEvent::Select(key) => {
+                self.selected_key = Some(key);
+            }
             ViewEvent::Expand(key) => {
+                self.selected_key = Some(key.clone());
                 self.expanded.insert(key);
                 host::refresh_view(VIEW_ID);
             }
             ViewEvent::Collapse(key) => {
+                self.selected_key = Some(key.clone());
                 self.expanded.remove(&key);
                 host::refresh_view(VIEW_ID);
             }
             ViewEvent::Activate(key) => {
+                self.selected_key = Some(key.clone());
                 if let Some(path) = file_path_from_key(&key) {
                     host::open_location(path, 0, 0)?;
                 } else if self.expanded.contains(&key) {
@@ -384,5 +407,24 @@ mod tests {
             ancestor_keys_for_file(&model, "settings.gradle.kts", true).unwrap(),
             vec!["gradle"]
         );
+    }
+
+    #[test]
+    fn expands_selected_folder_subtree_only() {
+        let model = build_model_with_root(&sample_files(), "");
+        let mut expanded = BTreeSet::new();
+
+        // Expanding res should expand res and its child dirs, NOT kotlin or gradle
+        assert!(expand_subtree(&model, "mod:app/res", true, &mut expanded));
+        assert!(expanded.contains("mod:app/res"));
+        assert!(expanded.contains("mod:app/res/drawable"));
+        assert!(expanded.contains("mod:app/res/values"));
+        assert!(!expanded.contains("mod:app/src"));
+        assert!(!expanded.contains("gradle"));
+
+        // Expanding a compact package expands its nested descendants too
+        assert!(expand_subtree(&model, "mod:app/src/id/sayuti/tagihanku", true, &mut expanded));
+        assert!(expanded.contains("mod:app/src/id/sayuti/tagihanku"));
+        assert!(expanded.contains("mod:app/src/id/sayuti/tagihanku/ui/bills"));
     }
 }
