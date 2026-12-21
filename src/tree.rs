@@ -1,4 +1,4 @@
-//! Pure Android Studio-style tree builder.
+//! Android Studio-style hierarchical tree builder.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,17 +6,79 @@ use openidea_plugin::views::TreeItem;
 
 const FILE_KEY_PREFIX: &str = "file:";
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DirNode {
+    pub dirs: BTreeMap<String, DirNode>,
+    pub files: Vec<(String, String)>, // (file_name, rel_path)
+}
+
+impl DirNode {
+    pub fn is_empty(&self) -> bool {
+        self.dirs.is_empty() && self.files.is_empty()
+    }
+
+    pub fn insert(&mut self, rel_within_root: &str, full_rel: &str) {
+        let mut parts: Vec<&str> = rel_within_root.split('/').filter(|s| !s.is_empty()).collect();
+        let Some(file_name) = parts.pop() else {
+            return;
+        };
+        let mut cur = self;
+        for seg in parts {
+            cur = cur.dirs.entry(seg.to_string()).or_default();
+        }
+        cur.files.push((file_name.to_string(), full_rel.to_string()));
+    }
+
+    fn sort_files(&mut self) {
+        self.files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then(a.0.cmp(&b.0)));
+        for child in self.dirs.values_mut() {
+            child.sort_files();
+        }
+    }
+
+    fn collect_dir_keys(&self, parent_key: &str, out: &mut BTreeSet<String>) {
+        for (name, child) in &self.dirs {
+            let key = format!("{parent_key}/{name}");
+            out.insert(key.clone());
+            child.collect_dir_keys(&key, out);
+        }
+    }
+
+    /// Expand single-child package chain (e.g. `id` -> `sayuti` -> `tagihanku`) so
+    /// the initial tree opens straight to the app's root package like Android Studio.
+    fn expand_single_chain(&self, parent_key: &str, out: &mut BTreeSet<String>) {
+        let mut cur = self;
+        let mut key = parent_key.to_string();
+        while cur.dirs.len() == 1 && cur.files.is_empty() {
+            let (name, child) = cur.dirs.iter().next().unwrap();
+            key = format!("{key}/{name}");
+            out.insert(key.clone());
+            cur = child;
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AndroidModule {
     /// Module path relative to project root (e.g. `"app"` or `"feature/home"` or `""` for root).
     pub path: String,
+    pub has_kotlin: bool,
+    pub has_java: bool,
     pub manifests: Vec<(String, String)>, // (display_label, rel_path)
-    /// package_name -> list of (file_name, rel_path)
-    pub sources: BTreeMap<String, Vec<(String, String)>>,
-    /// test package_name -> list of (file_name, rel_path)
-    pub test_sources: BTreeMap<String, Vec<(String, String)>>,
-    /// res subdir (e.g. `"drawable"`, `"values"`) -> list of (file_name, rel_path)
-    pub res: BTreeMap<String, Vec<(String, String)>>,
+    pub main_src: DirNode,
+    /// source_set (e.g. `"test"`, `"androidTest"`) -> nested directory tree
+    pub test_src: BTreeMap<String, DirNode>,
+    pub res: DirNode,
+}
+
+impl AndroidModule {
+    pub fn src_label(&self) -> &'static str {
+        match (self.has_kotlin, self.has_java) {
+            (true, false) => "kotlin",
+            (false, true) => "java",
+            _ => "kotlin+java",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +125,7 @@ pub fn build_model_with_root(paths: &[String], project_root: &str) -> AndroidTre
     clean.sort();
     clean.dedup();
 
-    // Discover module roots from `src/main/AndroidManifest.xml` or `src/main/` or `build.gradle(.kts)`.
+    // Discover module roots from `src/main/AndroidManifest.xml`.
     let mut module_roots: BTreeSet<String> = BTreeSet::new();
     for p in &clean {
         if let Some(prefix) = p.strip_suffix("/src/main/AndroidManifest.xml") {
@@ -73,7 +135,7 @@ pub fn build_model_with_root(paths: &[String], project_root: &str) -> AndroidTre
         }
     }
 
-    // Fallback: any folder containing `src/main/kotlin` or `src/main/java` or `src/main/res`.
+    // Fallback: any folder containing `src/main/kotlin`, `src/main/java`, or `src/main/res`.
     if module_roots.is_empty() {
         for p in &clean {
             for marker in ["/src/main/kotlin/", "/src/main/java/", "/src/main/res/"] {
@@ -90,10 +152,12 @@ pub fn build_model_with_root(paths: &[String], project_root: &str) -> AndroidTre
             root.clone(),
             AndroidModule {
                 path: root.clone(),
+                has_kotlin: false,
+                has_java: false,
                 manifests: Vec::new(),
-                sources: BTreeMap::new(),
-                test_sources: BTreeMap::new(),
-                res: BTreeMap::new(),
+                main_src: DirNode::default(),
+                test_src: BTreeMap::new(),
+                res: DirNode::default(),
             },
         );
     }
@@ -103,7 +167,7 @@ pub fn build_model_with_root(paths: &[String], project_root: &str) -> AndroidTre
     for rel in &clean {
         let file_name = rel.rsplit('/').next().unwrap_or(rel);
 
-        // Gradle scripts section (matches Android Studio's grouping)
+        // Gradle scripts section
         if rel == "build.gradle.kts" || rel == "build.gradle" {
             gradle_scripts.push((file_name.into(), "Project".into(), rel.clone()));
             continue;
@@ -143,7 +207,7 @@ pub fn build_model_with_root(paths: &[String], project_root: &str) -> AndroidTre
             continue;
         }
 
-        // Assign to the longest matching module root.
+        // Assign to longest matching module root.
         let Some((mod_root, inside)) = match_module(&module_roots, rel) else {
             continue;
         };
@@ -151,9 +215,9 @@ pub fn build_model_with_root(paths: &[String], project_root: &str) -> AndroidTre
             continue;
         };
 
-        // Manifests
         if let Some(rest) = inside.strip_prefix("src/") {
             if let Some((source_set, after_set)) = rest.split_once('/') {
+                // Manifests
                 if after_set == "AndroidManifest.xml" {
                     let label = if source_set == "main" {
                         "AndroidManifest.xml".to_string()
@@ -165,41 +229,47 @@ pub fn build_model_with_root(paths: &[String], project_root: &str) -> AndroidTre
                 }
 
                 // Sources: kotlin / java
-                if let Some(src_rel) = after_set
-                    .strip_prefix("kotlin/")
-                    .or_else(|| after_set.strip_prefix("java/"))
-                {
-                    let (pkg, fname) = match src_rel.rsplit_once('/') {
-                        Some((dir, name)) => (dir.replace('/', "."), name.to_string()),
-                        None => ("(default)".to_string(), src_rel.to_string()),
-                    };
-                    if source_set == "main" {
-                        module.sources.entry(pkg).or_default().push((fname, rel.clone()));
-                    } else if source_set == "test" || source_set == "androidTest" {
-                        let labeled_pkg = format!("{pkg} ({source_set})");
-                        module.test_sources.entry(labeled_pkg).or_default().push((fname, rel.clone()));
+                let (lang_is_kotlin, src_rel) = if let Some(s) = after_set.strip_prefix("kotlin/") {
+                    (true, Some(s))
+                } else if let Some(s) = after_set.strip_prefix("java/") {
+                    (false, Some(s))
+                } else {
+                    (false, None)
+                };
+
+                if let Some(src_rel) = src_rel {
+                    if lang_is_kotlin {
+                        module.has_kotlin = true;
                     } else {
-                        let labeled_pkg = format!("{pkg} ({source_set})");
-                        module.sources.entry(labeled_pkg).or_default().push((fname, rel.clone()));
+                        module.has_java = true;
+                    }
+
+                    if source_set == "main" {
+                        module.main_src.insert(src_rel, rel);
+                    } else {
+                        module.test_src.entry(source_set.to_string()).or_default().insert(src_rel, rel);
                     }
                     continue;
                 }
 
-                // Resources: res/<type>/<file>
+                // Resources
                 if source_set == "main" {
                     if let Some(res_rel) = after_set.strip_prefix("res/") {
-                        let (group, fname) = match res_rel.split_once('/') {
-                            Some((dir, name)) => (dir.to_string(), name.to_string()),
-                            None => ("res".to_string(), res_rel.to_string()),
-                        };
-                        module.res.entry(group).or_default().push((fname, rel.clone()));
+                        module.res.insert(res_rel, rel);
                     }
                 }
             }
         }
     }
 
-    // Sort Gradle scripts consistently: Project build, Module builds, ProGuard, settings, properties, catalog, wrapper
+    for module in modules_map.values_mut() {
+        module.main_src.sort_files();
+        for tree in module.test_src.values_mut() {
+            tree.sort_files();
+        }
+        module.res.sort_files();
+    }
+
     gradle_scripts.sort_by(|a, b| gradle_rank(&a.0, &a.1).cmp(&gradle_rank(&b.0, &b.1)).then(a.1.cmp(&b.1)));
 
     AndroidTreeModel {
@@ -237,10 +307,8 @@ fn match_module(module_roots: &BTreeSet<String>, rel: &str) -> Option<(String, S
             if best.is_none() {
                 best = Some(root.as_str());
             }
-        } else if rel.starts_with(&format!("{root}/")) {
-            if best.is_none_or(|b| root.len() > b.len()) {
-                best = Some(root.as_str());
-            }
+        } else if rel.starts_with(&format!("{root}/")) && best.is_none_or(|b| root.len() > b.len()) {
+            best = Some(root.as_str());
         }
     }
     let root = best?;
@@ -252,15 +320,46 @@ fn match_module(module_roots: &BTreeSet<String>, rel: &str) -> Option<(String, S
     Some((root.to_string(), inside))
 }
 
-/// Returns the default set of expanded folder keys for a newly scanned project.
+fn module_key(path: &str) -> String {
+    format!("mod:{}", if path.is_empty() { "root" } else { path })
+}
+
+/// Default expanded set matching Android Studio:
+/// - Module root (`app`) expanded
+/// - `kotlin` / `java` / `kotlin+java` expanded, with single-child package chain auto-expanded
+/// - `manifests`, `res`, and `Gradle Scripts` collapsed
 pub fn default_expanded(model: &AndroidTreeModel) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
     for m in &model.modules {
-        let mod_key = format!("mod:{}", if m.path.is_empty() { "root" } else { &m.path });
-        set.insert(mod_key.clone());
-        set.insert(format!("{mod_key}/manifests"));
-        set.insert(format!("{mod_key}/src"));
-        set.insert(format!("{mod_key}/res"));
+        let mk = module_key(&m.path);
+        set.insert(mk.clone());
+        let src_key = format!("{mk}/src");
+        set.insert(src_key.clone());
+        m.main_src.expand_single_chain(&src_key, &mut set);
+    }
+    set
+}
+
+/// Every expandable folder key in the model (used by Expand All).
+pub fn all_expanded(model: &AndroidTreeModel) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    for m in &model.modules {
+        let mk = module_key(&m.path);
+        set.insert(mk.clone());
+        if !m.manifests.is_empty() {
+            set.insert(format!("{mk}/manifests"));
+        }
+        let src_key = format!("{mk}/src");
+        set.insert(src_key.clone());
+        m.main_src.collect_dir_keys(&src_key, &mut set);
+        for (source_set, tree) in &m.test_src {
+            tree.collect_dir_keys(&format!("{src_key}/set:{source_set}"), &mut set);
+        }
+        if !m.res.is_empty() {
+            let rk = format!("{mk}/res");
+            set.insert(rk.clone());
+            m.res.collect_dir_keys(&rk, &mut set);
+        }
     }
     if !model.gradle_scripts.is_empty() {
         set.insert("gradle".to_string());
@@ -342,6 +441,38 @@ pub fn icon_for_file(path: &str) -> &'static str {
     "file"
 }
 
+fn render_dir_node(
+    node: &DirNode,
+    parent_key: &str,
+    dir_icon: &str,
+    top_detail: Option<&str>,
+    expanded: &BTreeSet<String>,
+    items: &mut Vec<TreeItem>,
+) {
+    for (name, child) in &node.dirs {
+        let key = format!("{parent_key}/{name}");
+        let open = expanded.contains(&key);
+        let mut item = TreeItem::new(&key, name)
+            .parent(parent_key)
+            .icon(dir_icon)
+            .expandable(open);
+        if let Some(detail) = top_detail {
+            item = item.detail(detail);
+        }
+        items.push(item);
+        if open {
+            render_dir_node(child, &key, dir_icon, None, expanded, items);
+        }
+    }
+    for (fname, rel) in &node.files {
+        items.push(
+            TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), fname)
+                .parent(parent_key)
+                .icon(icon_for_file(rel)),
+        );
+    }
+}
+
 /// Render the `AndroidTreeModel` into a flat list of `TreeItem`s honoring `expanded`.
 pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec<TreeItem> {
     let mut items = Vec::new();
@@ -352,9 +483,9 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
         } else {
             m.path.replace('/', ":")
         };
-        let mod_key = format!("mod:{}", if m.path.is_empty() { "root" } else { &m.path });
-        let mod_open = expanded.contains(&mod_key);
-        items.push(TreeItem::new(&mod_key, &mod_name).icon("module").expandable(mod_open));
+        let mk = module_key(&m.path);
+        let mod_open = expanded.contains(&mk);
+        items.push(TreeItem::new(&mk, &mod_name).icon("module").expandable(mod_open));
 
         if !mod_open {
             continue;
@@ -362,9 +493,9 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
 
         // manifests
         if !m.manifests.is_empty() {
-            let k = format!("{mod_key}/manifests");
+            let k = format!("{mk}/manifests");
             let open = expanded.contains(&k);
-            items.push(TreeItem::new(&k, "manifests").parent(&mod_key).icon("folder").expandable(open));
+            items.push(TreeItem::new(&k, "manifests").parent(&mk).icon("folder").expandable(open));
             if open {
                 for (label, rel) in &m.manifests {
                     items.push(
@@ -376,48 +507,42 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
             }
         }
 
-        // kotlin+java
-        if !m.sources.is_empty() || !m.test_sources.is_empty() {
-            let k = format!("{mod_key}/src");
+        // kotlin / java / kotlin+java
+        if !m.main_src.is_empty() || !m.test_src.is_empty() {
+            let k = format!("{mk}/src");
             let open = expanded.contains(&k);
-            items.push(TreeItem::new(&k, "kotlin+java").parent(&mod_key).icon("folder-source").expandable(open));
+            items.push(
+                TreeItem::new(&k, m.src_label())
+                    .parent(&mk)
+                    .icon("folder-source")
+                    .expandable(open),
+            );
             if open {
-                for (pkg, files) in &m.sources {
-                    let pk = format!("{k}/pkg:{pkg}");
-                    let pkg_open = expanded.contains(&pk);
-                    items.push(
-                        TreeItem::new(&pk, pkg)
-                            .parent(&k)
-                            .icon("package")
-                            .detail(&files.len().to_string())
-                            .expandable(pkg_open),
-                    );
-                    if pkg_open {
-                        for (fname, rel) in files {
+                render_dir_node(&m.main_src, &k, "package", None, expanded, &mut items);
+                for (source_set, tree) in &m.test_src {
+                    if !tree.is_empty() {
+                        let detail = format!("({source_set})");
+                        let key_prefix = format!("{k}/set:{source_set}");
+                        for (name, child) in &tree.dirs {
+                            let key = format!("{key_prefix}/{name}");
+                            let child_open = expanded.contains(&key);
                             items.push(
-                                TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), fname)
-                                    .parent(&pk)
-                                    .icon(icon_for_file(rel)),
+                                TreeItem::new(&key, name)
+                                    .parent(&k)
+                                    .icon("folder-test")
+                                    .detail(&detail)
+                                    .expandable(child_open),
                             );
+                            if child_open {
+                                render_dir_node(child, &key, "package", None, expanded, &mut items);
+                            }
                         }
-                    }
-                }
-                for (pkg, files) in &m.test_sources {
-                    let pk = format!("{k}/test:{pkg}");
-                    let pkg_open = expanded.contains(&pk);
-                    items.push(
-                        TreeItem::new(&pk, pkg)
-                            .parent(&k)
-                            .icon("folder-test")
-                            .detail(&files.len().to_string())
-                            .expandable(pkg_open),
-                    );
-                    if pkg_open {
-                        for (fname, rel) in files {
+                        for (fname, rel) in &tree.files {
                             items.push(
                                 TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), fname)
-                                    .parent(&pk)
-                                    .icon(icon_for_file(rel)),
+                                    .parent(&k)
+                                    .icon(icon_for_file(rel))
+                                    .detail(&detail),
                             );
                         }
                     }
@@ -427,30 +552,11 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>) -> Vec
 
         // res
         if !m.res.is_empty() {
-            let k = format!("{mod_key}/res");
+            let k = format!("{mk}/res");
             let open = expanded.contains(&k);
-            items.push(TreeItem::new(&k, "res").parent(&mod_key).icon("folder-resources").expandable(open));
+            items.push(TreeItem::new(&k, "res").parent(&mk).icon("folder-resources").expandable(open));
             if open {
-                for (group, files) in &m.res {
-                    let gk = format!("{k}/dir:{group}");
-                    let group_open = expanded.contains(&gk);
-                    items.push(
-                        TreeItem::new(&gk, group)
-                            .parent(&k)
-                            .icon("folder")
-                            .detail(&files.len().to_string())
-                            .expandable(group_open),
-                    );
-                    if group_open {
-                        for (fname, rel) in files {
-                            items.push(
-                                TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), fname)
-                                    .parent(&gk)
-                                    .icon(icon_for_file(rel)),
-                            );
-                        }
-                    }
-                }
+                render_dir_node(&m.res, &k, "folder", None, expanded, &mut items);
             }
         }
     }

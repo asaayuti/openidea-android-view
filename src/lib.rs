@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use openidea_plugin::views::{Body, Button, View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
 
-use crate::tree::{AndroidTreeModel, build_model_with_root, default_expanded, file_path_from_key, render_tree};
+use crate::tree::{AndroidTreeModel, all_expanded, build_model_with_root, default_expanded, file_path_from_key, render_tree};
 
 const VIEW_ID: &str = "android-project";
 const MAX_FILES: u32 = 4096;
@@ -115,20 +115,7 @@ impl Views for Main {
                 "expand-all" => {
                     if self.ensure_model(ctx, false)? {
                         if let Some(model) = self.model.as_ref() {
-                            let mut all = default_expanded(model);
-                            for m in &model.modules {
-                                let mod_key = format!("mod:{}", if m.path.is_empty() { "root" } else { &m.path });
-                                for pkg in m.sources.keys() {
-                                    all.insert(format!("{mod_key}/src/pkg:{pkg}"));
-                                }
-                                for pkg in m.test_sources.keys() {
-                                    all.insert(format!("{mod_key}/src/test:{pkg}"));
-                                }
-                                for group in m.res.keys() {
-                                    all.insert(format!("{mod_key}/res/dir:{group}"));
-                                }
-                            }
-                            self.expanded = all;
+                            self.expanded = all_expanded(model);
                         }
                     }
                     host::refresh_view(VIEW_ID);
@@ -195,22 +182,29 @@ mod tests {
         assert_eq!(model.modules.len(), 1);
         let app = &model.modules[0];
         assert_eq!(app.path, "app");
+        assert_eq!(app.src_label(), "kotlin");
         assert_eq!(app.manifests.len(), 1);
         assert_eq!(app.manifests[0].0, "AndroidManifest.xml");
-        assert!(app.sources.contains_key("id.sayuti.tagihanku"));
-        assert!(app.sources.contains_key("id.sayuti.tagihanku.ui.bills"));
-        assert!(app.test_sources.contains_key("id.sayuti.tagihanku (test)"));
-        assert!(app.res.contains_key("drawable"));
-        assert!(app.res.contains_key("values"));
+        assert!(app.main_src.dirs.contains_key("id"));
+        assert!(app.main_src.dirs["id"].dirs.contains_key("sayuti"));
+        assert!(app.main_src.dirs["id"].dirs["sayuti"].dirs.contains_key("tagihanku"));
+        assert!(app.test_src.contains_key("test"));
+        assert!(app.res.dirs.contains_key("drawable"));
+        assert!(app.res.dirs.contains_key("values"));
         assert_eq!(model.gradle_scripts.len(), 8);
 
         let expanded = default_expanded(&model);
         let items = render_tree(&model, &expanded);
         assert!(items.iter().any(|i| i.label == "app"));
-        assert!(items.iter().any(|i| i.label == "manifests"));
-        assert!(items.iter().any(|i| i.label == "kotlin+java"));
-        assert!(items.iter().any(|i| i.label == "res"));
-        assert!(items.iter().any(|i| i.label == "Gradle Scripts"));
+        assert!(items.iter().any(|i| i.label == "manifests" && !i.expanded));
+        assert!(items.iter().any(|i| i.label == "kotlin" && i.expanded));
+        assert!(items.iter().any(|i| i.label == "id" && i.expanded));
+        assert!(items.iter().any(|i| i.label == "sayuti" && i.expanded));
+        assert!(items.iter().any(|i| i.label == "tagihanku" && i.expanded));
+        assert!(items.iter().any(|i| i.label == "MainActivity.kt"));
+        assert!(items.iter().any(|i| i.label == "id" && i.detail.as_deref() == Some("(test)")));
+        assert!(items.iter().any(|i| i.label == "res" && !i.expanded));
+        assert!(items.iter().any(|i| i.label == "Gradle Scripts" && !i.expanded));
     }
 
     #[test]
@@ -235,7 +229,7 @@ mod tests {
         ];
         let model = build_model_with_root(&files, "");
         assert_eq!(model.modules.len(), 1);
-        assert!(model.modules[0].sources.is_empty());
+        assert!(model.modules[0].main_src.is_empty());
     }
 
     #[test]
