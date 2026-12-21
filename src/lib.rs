@@ -8,7 +8,10 @@ use std::collections::BTreeSet;
 use openidea_plugin::views::{Body, Button, View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
 
-use crate::tree::{AndroidTreeModel, all_expanded, build_model_with_root, default_expanded, file_path_from_key, render_tree};
+use crate::tree::{
+    AndroidTreeModel, all_expanded, ancestor_keys_for_file, build_model_with_root, default_expanded,
+    file_path_from_key, relative_path, render_tree,
+};
 
 const VIEW_ID: &str = "android-project";
 const MAX_FILES: u32 = 4096;
@@ -18,6 +21,7 @@ pub struct Main {
     model: Option<AndroidTreeModel>,
     expanded: BTreeSet<String>,
     compact_packages: bool,
+    status_note: Option<String>,
 }
 
 impl Default for Main {
@@ -27,6 +31,7 @@ impl Default for Main {
             model: None,
             expanded: BTreeSet::new(),
             compact_packages: true,
+            status_note: None,
         }
     }
 }
@@ -51,18 +56,57 @@ impl Main {
         }
         Ok(self.model.is_some())
     }
+
+    fn select_opened_file(&mut self, ctx: &Invocation) -> Result<(), Error> {
+        let Some(editor) = ctx.editor() else {
+            self.status_note = Some("No active editor".into());
+            host::refresh_view(VIEW_ID);
+            return Ok(());
+        };
+        if !self.ensure_model(ctx, false)? {
+            return Ok(());
+        }
+        let root = self.cached_root.clone().unwrap_or_default();
+        let rel = relative_path(&editor.path(), &root);
+        let file_name = rel.rsplit('/').next().unwrap_or(&rel);
+
+        let found = self
+            .model
+            .as_ref()
+            .and_then(|m| ancestor_keys_for_file(m, &rel, self.compact_packages));
+
+        match found {
+            Some(keys) => {
+                for key in keys {
+                    self.expanded.insert(key);
+                }
+                self.status_note = Some(format!("Located {file_name}"));
+            }
+            None => {
+                self.status_note = Some(format!("{file_name} is not in Android view"));
+            }
+        }
+        host::refresh_view(VIEW_ID);
+        Ok(())
+    }
 }
 
 impl Plugin for Main {
     fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
             "refresh" => {
+                self.status_note = None;
                 self.ensure_model(ctx, true)?;
                 host::refresh_view(VIEW_ID);
                 Ok(None)
             }
             "reveal" => {
                 host::reveal_view(VIEW_ID)?;
+                Ok(None)
+            }
+            "select-opened-file" => {
+                self.select_opened_file(ctx)?;
+                let _ = host::reveal_view(VIEW_ID);
                 Ok(None)
             }
             _ => Err(format!("unknown command {id}").into()),
@@ -96,11 +140,14 @@ impl Views for Main {
         let mod_count = model.modules.len();
         let script_count = model.gradle_scripts.len();
         let items = render_tree(model, &self.expanded, self.compact_packages);
-        let status = format!(
-            "{mod_count} module{} · {script_count} Gradle script{}",
-            if mod_count == 1 { "" } else { "s" },
-            if script_count == 1 { "" } else { "s" },
-        );
+        let status = match &self.status_note {
+            Some(note) => note.clone(),
+            None => format!(
+                "{mod_count} module{} · {script_count} Gradle script{}",
+                if mod_count == 1 { "" } else { "s" },
+                if script_count == 1 { "" } else { "s" },
+            ),
+        };
 
         let compact_label = if self.compact_packages {
             "Uncompact Middle Packages"
@@ -110,6 +157,7 @@ impl Views for Main {
 
         Ok(View::new(Body::Tree(items))
             .button(Button::new("refresh", "Refresh").icon("refresh"))
+            .button(Button::new("select-opened-file", "Select Opened File").icon("autoscroll-from-source"))
             .button(Button::new("toggle-compact", compact_label).icon("package"))
             .button(Button::new("expand-all", "Expand All").icon("expand"))
             .button(Button::new("collapse-all", "Collapse All").icon("collapse"))
@@ -123,14 +171,20 @@ impl Views for Main {
         match event {
             ViewEvent::Button(id) => match id.as_str() {
                 "refresh" => {
+                    self.status_note = None;
                     self.ensure_model(ctx, true)?;
                     host::refresh_view(VIEW_ID);
                 }
+                "select-opened-file" => {
+                    self.select_opened_file(ctx)?;
+                }
                 "collapse-all" => {
+                    self.status_note = None;
                     self.expanded.clear();
                     host::refresh_view(VIEW_ID);
                 }
                 "toggle-compact" => {
+                    self.status_note = None;
                     self.compact_packages = !self.compact_packages;
                     host::refresh_view(VIEW_ID);
                 }
@@ -270,5 +324,65 @@ mod tests {
         assert_eq!(tree::icon_for_file("app/proguard-rules.pro"), "file-config");
         assert_eq!(tree::icon_for_file("app/src/main/res/values/strings.xml"), "file-xml");
         assert_eq!(tree::icon_for_file("app/src/main/res/drawable/logo.png"), "file-image");
+    }
+
+    #[test]
+    fn locates_opened_file_ancestors_in_compact_and_nested_modes() {
+        let model = build_model_with_root(&sample_files(), "");
+
+        // Compact mode: id.sayuti.tagihanku -> ui.bills
+        let compact_keys = ancestor_keys_for_file(
+            &model,
+            "app/src/main/kotlin/id/sayuti/tagihanku/ui/bills/SummaryScreen.kt",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            compact_keys,
+            vec![
+                "mod:app",
+                "mod:app/src",
+                "mod:app/src/id/sayuti/tagihanku",
+                "mod:app/src/id/sayuti/tagihanku/ui/bills",
+            ]
+        );
+
+        // Nested mode: id -> sayuti -> tagihanku -> ui -> bills
+        let nested_keys = ancestor_keys_for_file(
+            &model,
+            "app/src/main/kotlin/id/sayuti/tagihanku/ui/bills/SummaryScreen.kt",
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            nested_keys,
+            vec![
+                "mod:app",
+                "mod:app/src",
+                "mod:app/src/id",
+                "mod:app/src/id/sayuti",
+                "mod:app/src/id/sayuti/tagihanku",
+                "mod:app/src/id/sayuti/tagihanku/ui",
+                "mod:app/src/id/sayuti/tagihanku/ui/bills",
+            ]
+        );
+
+        // Manifest, res, test, gradle scripts
+        assert_eq!(
+            ancestor_keys_for_file(&model, "app/src/main/AndroidManifest.xml", true).unwrap(),
+            vec!["mod:app", "mod:app/manifests"]
+        );
+        assert_eq!(
+            ancestor_keys_for_file(&model, "app/src/main/res/values/strings.xml", true).unwrap(),
+            vec!["mod:app", "mod:app/res", "mod:app/res/values"]
+        );
+        assert_eq!(
+            ancestor_keys_for_file(&model, "app/src/test/kotlin/id/sayuti/tagihanku/SummaryTest.kt", true).unwrap(),
+            vec!["mod:app", "mod:app/src", "mod:app/src/set:test/id/sayuti/tagihanku"]
+        );
+        assert_eq!(
+            ancestor_keys_for_file(&model, "settings.gradle.kts", true).unwrap(),
+            vec!["gradle"]
+        );
     }
 }

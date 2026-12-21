@@ -1,6 +1,6 @@
 id = "sayuti.android-view"
 name = "Android View"
-version = "0.1.4"
+version = "0.1.5"
 description = "Android Studio-style project tree tool window (manifests, kotlin+java, res, Gradle Scripts)."
 authors = ["sayuti"]
 categories = ["tools"]
@@ -10,7 +10,7 @@ wasm = "dist/plugin.wasm"
 activation = ["on-view:android-project"]
 
 [capabilities]
-required = ["project.read"]
+required = ["project.read", "editor.read"]
 
 [[contributes.views]]
 id = "android-project"
@@ -26,4 +26,9 @@ category = "Android View"
 [[contributes.commands]]
 id = "reveal"
 title = "Android View: Open Android Tool Window"
+category = "Android View"
+
+[[contributes.commands]]
+id = "select-opened-file"
+title = "Android View: Select Opened File"
 category = "Android View"

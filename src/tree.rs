@@ -91,6 +91,84 @@ pub fn file_path_from_key(key: &str) -> Option<&str> {
     key.strip_prefix(FILE_KEY_PREFIX)
 }
 
+/// Normalize a file path and strip `project_root` if it is inside the project.
+pub fn relative_path(path: &str, project_root: &str) -> String {
+    let root_norm = norm(project_root);
+    let n = norm(path);
+    if !root_norm.is_empty() {
+        let prefix = format!("{}/", root_norm.trim_end_matches('/'));
+        if let Some(stripped) = n.strip_prefix(&prefix) {
+            return stripped.to_string();
+        }
+    }
+    n
+}
+
+fn find_in_dir(
+    node: &DirNode,
+    parent_key: &str,
+    target_rel: &str,
+    compact: bool,
+    ancestors: &mut Vec<String>,
+) -> bool {
+    if node.files.iter().any(|(_, rel)| rel == target_rel) {
+        return true;
+    }
+    for (name, child) in &node.dirs {
+        let ( _, key, target) = compact_chain(name, child, parent_key, compact);
+        ancestors.push(key.clone());
+        if find_in_dir(target, &key, target_rel, compact, ancestors) {
+            return true;
+        }
+        ancestors.pop();
+    }
+    false
+}
+
+/// Return the exact list of folder keys that must be expanded to reveal `rel_path`.
+pub fn ancestor_keys_for_file(model: &AndroidTreeModel, rel_path: &str, compact_packages: bool) -> Option<Vec<String>> {
+    if model.gradle_scripts.iter().any(|(_, _, rel)| rel == rel_path) {
+        return Some(vec!["gradle".to_string()]);
+    }
+
+    for m in &model.modules {
+        let mk = module_key(&m.path);
+        if m.manifests.iter().any(|(_, rel)| rel == rel_path) {
+            return Some(vec![mk.clone(), format!("{mk}/manifests")]);
+        }
+
+        let src_key = format!("{mk}/src");
+        let mut ancestors = vec![mk.clone(), src_key.clone()];
+        if find_in_dir(&m.main_src, &src_key, rel_path, compact_packages, &mut ancestors) {
+            return Some(ancestors);
+        }
+
+        for (source_set, tree) in &m.test_src {
+            let key_prefix = format!("{src_key}/set:{source_set}");
+            let mut test_ancestors = vec![mk.clone(), src_key.clone()];
+            for (name, child) in &tree.dirs {
+                let (_, key, target) = compact_chain(name, child, &key_prefix, compact_packages);
+                test_ancestors.push(key.clone());
+                if find_in_dir(target, &key, rel_path, compact_packages, &mut test_ancestors) {
+                    return Some(test_ancestors);
+                }
+                test_ancestors.pop();
+            }
+            if tree.files.iter().any(|(_, rel)| rel == rel_path) {
+                return Some(test_ancestors);
+            }
+        }
+
+        let res_key = format!("{mk}/res");
+        let mut res_ancestors = vec![mk, res_key.clone()];
+        if find_in_dir(&m.res, &res_key, rel_path, false, &mut res_ancestors) {
+            return Some(res_ancestors);
+        }
+    }
+
+    None
+}
+
 fn norm(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches("./").trim_start_matches('/').to_string()
 }
