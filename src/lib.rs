@@ -225,7 +225,7 @@ impl Views for Main {
             }
             ViewEvent::Collapse(key) => {
                 self.selected_key = Some(key.clone());
-                self.expanded.remove(&key);
+                collapse_with_descendants(&mut self.expanded, &key);
                 host::refresh_view(VIEW_ID);
             }
             ViewEvent::Activate(key) => {
@@ -233,7 +233,7 @@ impl Views for Main {
                 if let Some(path) = file_path_from_key(&key) {
                     host::open_location(path, 0, 0)?;
                 } else if self.expanded.contains(&key) {
-                    self.expanded.remove(&key);
+                    collapse_with_descendants(&mut self.expanded, &key);
                     host::refresh_view(VIEW_ID);
                 } else {
                     self.expanded.insert(key);
@@ -244,6 +244,11 @@ impl Views for Main {
         }
         Ok(())
     }
+}
+
+fn collapse_with_descendants(expanded: &mut BTreeSet<String>, key: &str) {
+    let prefix = format!("{key}/");
+    expanded.retain(|k| k != key && !k.starts_with(&prefix));
 }
 
 register_plugin!(Main, views);
@@ -426,5 +431,27 @@ mod tests {
         assert!(expand_subtree(&model, "mod:app/src/id/sayuti/tagihanku", true, &mut expanded));
         assert!(expanded.contains("mod:app/src/id/sayuti/tagihanku"));
         assert!(expanded.contains("mod:app/src/id/sayuti/tagihanku/ui/bills"));
+    }
+
+    #[test]
+    fn collapsing_folder_clears_open_descendants() {
+        let mut expanded: BTreeSet<String> = [
+            "mod:app",
+            "mod:app/src",
+            "mod:app/src/id/sayuti/tagihanku",
+            "mod:app/src/id/sayuti/tagihanku/ui",
+            "mod:app/src/id/sayuti/tagihanku/ui/bills",
+            "mod:app/res",
+            "mod:app/res/values",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        collapse_with_descendants(&mut expanded, "mod:app/src/id/sayuti/tagihanku/ui");
+        assert!(!expanded.contains("mod:app/src/id/sayuti/tagihanku/ui"));
+        assert!(!expanded.contains("mod:app/src/id/sayuti/tagihanku/ui/bills"));
+        assert!(expanded.contains("mod:app/src/id/sayuti/tagihanku"));
+        assert!(expanded.contains("mod:app/res/values"));
     }
 }

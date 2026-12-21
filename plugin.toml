@@ -1,11 +1,11 @@
 id = "sayuti.android-view"
 name = "Android View"
-version = "0.1.10"
+version = "0.1.11"
 description = "Android Studio-style project tree tool window (manifests, kotlin+java, res, Gradle Scripts)."
 authors = ["sayuti"]
 homepage = "https://github.com/asaayuti/openidea-android-view"
 license = "MIT"
-change-notes = "0.1.10 — Replace Expand All toolbar button with Expand Selected to recursively expand only the selected folder."
+change-notes = "0.1.11 — Collapse descendant folders when collapsing a parent so re-opening a folder keeps its subfolders closed."
 categories = ["tools"]
 icon = "icon.svg"
 engines.openidea = "^1.2"
