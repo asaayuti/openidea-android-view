@@ -1,8 +1,11 @@
 id = "sayuti.android-view"
 name = "Android View"
-version = "0.1.8"
+version = "0.1.9"
 description = "Android Studio-style project tree tool window (manifests, kotlin+java, res, Gradle Scripts)."
 authors = ["sayuti"]
+homepage = "https://github.com/asaayuti/openidea-android-view"
+license = "MIT"
+change-notes = "0.1.9 — Initial signed marketplace release: hierarchical & compact middle packages, Select Opened File, distinct file/folder icons, and folder-with-Android SVG icon."
 categories = ["tools"]
 icon = "icon.svg"
 engines.openidea = "^1.2"
