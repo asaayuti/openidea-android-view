@@ -1,0 +1,28 @@
+id = "sayuti.android-view"
+name = "Android View"
+version = "0.1.0"
+description = "Android Studio-style project tree tool window (manifests, kotlin+java, res, Gradle Scripts)."
+authors = ["sayuti"]
+categories = ["tools"]
+engines.openidea = "^1.0"
+wasm = "dist/plugin.wasm"
+activation = ["on-view:android-project"]
+
+[capabilities]
+required = ["project.read"]
+
+[[contributes.views]]
+id = "android-project"
+title = "Android"
+icon = "icon.svg"
+location = "left"
+
+[[contributes.commands]]
+id = "refresh"
+title = "Android View: Refresh"
+category = "Android View"
+
+[[contributes.commands]]
+id = "reveal"
+title = "Android View: Open Android Tool Window"
+category = "Android View"
