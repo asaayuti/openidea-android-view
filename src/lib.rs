@@ -16,6 +16,25 @@ use crate::tree::{
 
 const VIEW_ID: &str = "android-project";
 const MAX_FILES: u32 = 4096;
+const PREFS_STORAGE_KEY: &str = "prefs";
+const MAX_STORED_EXPANDED: usize = 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PersistedPrefs {
+    compact_packages: bool,
+    flatten_packages: bool,
+    always_select_opened_file: bool,
+}
+
+impl Default for PersistedPrefs {
+    fn default() -> Self {
+        Self {
+            compact_packages: true,
+            flatten_packages: false,
+            always_select_opened_file: false,
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -24,12 +43,19 @@ enum IncomingMessage {
     Refresh,
     SelectOpenedFile,
     ToggleCompact,
+    ToggleFlatten,
+    ToggleAlwaysSelect,
     ExpandSelected,
     CollapseAll,
     Select { key: String },
     Expand { key: String },
     Collapse { key: String },
     Activate { key: String },
+    CopyPath {
+        key: String,
+        #[serde(default)]
+        relative: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -44,6 +70,9 @@ enum OutgoingMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         status: Option<String>,
         compact: bool,
+        flatten: bool,
+        #[serde(rename = "alwaysSelect")]
+        always_select: bool,
         #[serde(rename = "selectedKey")]
         selected_key: Option<String>,
         #[serde(rename = "revealKey", skip_serializing_if = "Option::is_none")]
@@ -56,17 +85,24 @@ pub struct Main {
     model: Option<AndroidTreeModel>,
     expanded: BTreeSet<String>,
     compact_packages: bool,
+    flatten_packages: bool,
+    always_select_opened_file: bool,
+    prefs_loaded: bool,
     selected_key: Option<String>,
     status_note: Option<String>,
 }
 
 impl Default for Main {
     fn default() -> Self {
+        let prefs = PersistedPrefs::default();
         Self {
             cached_root: None,
             model: None,
             expanded: BTreeSet::new(),
-            compact_packages: true,
+            compact_packages: prefs.compact_packages,
+            flatten_packages: prefs.flatten_packages,
+            always_select_opened_file: prefs.always_select_opened_file,
+            prefs_loaded: false,
             selected_key: None,
             status_note: None,
         }
@@ -74,7 +110,51 @@ impl Default for Main {
 }
 
 impl Main {
+    fn load_prefs(&mut self) {
+        if self.prefs_loaded {
+            return;
+        }
+        self.prefs_loaded = true;
+        if let Ok(Some(raw)) = host::storage::get(PREFS_STORAGE_KEY) {
+            if let Ok(prefs) = serde_json::from_str::<PersistedPrefs>(&raw) {
+                self.compact_packages = prefs.compact_packages;
+                self.flatten_packages = prefs.flatten_packages;
+                self.always_select_opened_file = prefs.always_select_opened_file;
+            }
+        }
+    }
+
+    fn save_prefs(&self) {
+        let prefs = PersistedPrefs {
+            compact_packages: self.compact_packages,
+            flatten_packages: self.flatten_packages,
+            always_select_opened_file: self.always_select_opened_file,
+        };
+        if let Ok(json) = serde_json::to_string(&prefs) {
+            let _ = host::storage::set(PREFS_STORAGE_KEY, &json);
+        }
+    }
+
+    fn load_expanded(&self, root: &str) -> Option<BTreeSet<String>> {
+        let key = expanded_storage_key(root);
+        let raw = host::storage::get(&key).ok()??;
+        let list: Vec<String> = serde_json::from_str(&raw).ok()?;
+        Some(list.into_iter().take(MAX_STORED_EXPANDED).collect())
+    }
+
+    fn save_expanded(&self) {
+        let Some(root) = self.cached_root.as_deref() else {
+            return;
+        };
+        let key = expanded_storage_key(root);
+        let list: Vec<&str> = self.expanded.iter().take(MAX_STORED_EXPANDED).map(String::as_str).collect();
+        if let Ok(json) = serde_json::to_string(&list) {
+            let _ = host::storage::set(&key, &json);
+        }
+    }
+
     fn ensure_model(&mut self, ctx: &Invocation, force_refresh: bool) -> Result<bool, Error> {
+        self.load_prefs();
         let Some(project) = ctx.project() else {
             self.cached_root = None;
             self.model = None;
@@ -85,7 +165,12 @@ impl Main {
         if force_refresh || root_changed || self.model.is_none() {
             let files = project.find_files("**/*", MAX_FILES)?;
             let model = build_model_with_root(&files, &root);
-            if root_changed || self.expanded.is_empty() {
+            if root_changed {
+                self.expanded = self
+                    .load_expanded(&root)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| default_expanded(&model));
+            } else if self.expanded.is_empty() && !force_refresh {
                 self.expanded = default_expanded(&model);
             }
             self.cached_root = Some(root);
@@ -102,6 +187,8 @@ impl Main {
                 items: None,
                 status: None,
                 compact: self.compact_packages,
+                flatten: self.flatten_packages,
+                always_select: self.always_select_opened_file,
                 selected_key: None,
                 reveal_key: None,
             };
@@ -114,6 +201,8 @@ impl Main {
                 items: None,
                 status: None,
                 compact: self.compact_packages,
+                flatten: self.flatten_packages,
+                always_select: self.always_select_opened_file,
                 selected_key: None,
                 reveal_key: None,
             };
@@ -121,7 +210,7 @@ impl Main {
 
         let mod_count = model.modules.len();
         let script_count = model.gradle_scripts.len();
-        let items = render_rows(model, &self.expanded, self.compact_packages);
+        let items = render_rows(model, &self.expanded, self.compact_packages, self.flatten_packages);
         let status = match &self.status_note {
             Some(note) => note.clone(),
             None => format!(
@@ -137,6 +226,8 @@ impl Main {
             items: Some(items),
             status: Some(status),
             compact: self.compact_packages,
+            flatten: self.flatten_packages,
+            always_select: self.always_select_opened_file,
             selected_key: self.selected_key.clone(),
             reveal_key,
         }
@@ -148,38 +239,51 @@ impl Main {
         host::post_view_message(VIEW_ID, &json)
     }
 
-    fn select_opened_file(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
-        let Some(editor) = ctx.editor() else {
-            self.status_note = Some("No active editor".into());
-            return Ok(None);
-        };
+    fn select_file_path(&mut self, path: &str, ctx: &Invocation, report_missing: bool) -> Result<Option<String>, Error> {
         if !self.ensure_model(ctx, false)? {
             return Ok(None);
         }
         let root = self.cached_root.clone().unwrap_or_default();
-        let rel = relative_path(&editor.path(), &root);
+        let rel = relative_path(path, &root);
         let file_name = rel.rsplit('/').next().unwrap_or(&rel);
 
         let found = self
             .model
             .as_ref()
-            .and_then(|m| ancestor_keys_for_file(m, &rel, self.compact_packages));
+            .and_then(|m| ancestor_keys_for_file(m, &rel, self.compact_packages, self.flatten_packages));
 
         match found {
             Some(keys) => {
+                let mut changed = false;
                 for key in keys {
-                    self.expanded.insert(key);
+                    changed |= self.expanded.insert(key);
+                }
+                if changed {
+                    self.save_expanded();
                 }
                 let fk = file_key(&rel);
                 self.selected_key = Some(fk.clone());
-                self.status_note = Some(format!("Located {file_name}"));
+                if report_missing {
+                    self.status_note = Some(format!("Located {file_name}"));
+                }
                 Ok(Some(fk))
             }
             None => {
-                self.status_note = Some(format!("{file_name} is not in Android view"));
+                if report_missing {
+                    self.status_note = Some(format!("{file_name} is not in Android view"));
+                }
                 Ok(None)
             }
         }
+    }
+
+    fn select_opened_file(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
+        let Some(editor) = ctx.editor() else {
+            self.status_note = Some("No active editor".into());
+            return Ok(None);
+        };
+        let path = editor.path();
+        self.select_file_path(&path, ctx, true)
     }
 
     fn expand_selected(&mut self, ctx: &Invocation) -> Result<(), Error> {
@@ -191,8 +295,15 @@ impl Main {
                 }
                 Some(sel) => {
                     if let Some(model) = self.model.as_ref() {
-                        if expand_subtree(model, &sel, self.compact_packages, &mut self.expanded) {
+                        if expand_subtree(
+                            model,
+                            &sel,
+                            self.compact_packages,
+                            self.flatten_packages,
+                            &mut self.expanded,
+                        ) {
                             self.status_note = None;
+                            self.save_expanded();
                         } else {
                             self.status_note = Some("Select a folder to expand".into());
                         }
@@ -206,18 +317,60 @@ impl Main {
         Ok(())
     }
 
+    fn copy_item_path(&mut self, key: &str, relative: bool) {
+        let Some(rel) = file_path_from_key(key) else {
+            return;
+        };
+        let text = format_copy_path(self.cached_root.as_deref().unwrap_or(""), rel, relative);
+        match host::copy_to_clipboard(&text) {
+            Ok(()) => {
+                self.status_note = Some(
+                    if relative {
+                        "Copied relative path"
+                    } else {
+                        "Copied path"
+                    }
+                    .into(),
+                );
+            }
+            Err(Error::Denied(_)) => {
+                self.status_note = Some("Grant clipboard permission in Settings › Plugins to copy".into());
+            }
+            Err(e) => {
+                self.status_note = Some(format!("Copy failed: {e}"));
+            }
+        }
+    }
+
     fn handle_message(&mut self, text: &str, ctx: &Invocation) -> Result<(), Error> {
         let Ok(msg) = serde_json::from_str::<IncomingMessage>(text) else {
             return Ok(());
         };
+        if matches!(msg, IncomingMessage::Select { .. }) {
+            if let IncomingMessage::Select { key } = msg {
+                self.selected_key = Some(key);
+            }
+            return Ok(());
+        }
+
+        // The WASM instance can be reclaimed while idle or restarted when a permission changes,
+        // leaving `model`, `cached_root`, and `expanded` empty while the web view iframe stays open.
+        // Always hydrate state from the host before handling actions or pushing state back.
+        let force_refresh = matches!(msg, IncomingMessage::Refresh);
+        self.ensure_model(ctx, force_refresh)?;
+
         match msg {
             IncomingMessage::Ready => {
-                self.ensure_model(ctx, false)?;
-                self.push_state(None)?;
+                let reveal = if self.always_select_opened_file {
+                    ctx.editor()
+                        .and_then(|ed| self.select_file_path(&ed.path(), ctx, false).ok().flatten())
+                } else {
+                    None
+                };
+                self.push_state(reveal)?;
             }
             IncomingMessage::Refresh => {
                 self.status_note = None;
-                self.ensure_model(ctx, true)?;
                 self.push_state(None)?;
             }
             IncomingMessage::SelectOpenedFile => {
@@ -227,7 +380,26 @@ impl Main {
             IncomingMessage::ToggleCompact => {
                 self.status_note = None;
                 self.compact_packages = !self.compact_packages;
+                self.save_prefs();
                 self.push_state(None)?;
+            }
+            IncomingMessage::ToggleFlatten => {
+                self.status_note = None;
+                self.flatten_packages = !self.flatten_packages;
+                self.save_prefs();
+                self.push_state(None)?;
+            }
+            IncomingMessage::ToggleAlwaysSelect => {
+                self.status_note = None;
+                self.always_select_opened_file = !self.always_select_opened_file;
+                self.save_prefs();
+                let reveal = if self.always_select_opened_file {
+                    ctx.editor()
+                        .and_then(|ed| self.select_file_path(&ed.path(), ctx, false).ok().flatten())
+                } else {
+                    None
+                };
+                self.push_state(reveal)?;
             }
             IncomingMessage::ExpandSelected => {
                 self.expand_selected(ctx)?;
@@ -236,19 +408,21 @@ impl Main {
             IncomingMessage::CollapseAll => {
                 self.status_note = None;
                 self.expanded.clear();
+                self.save_expanded();
                 self.push_state(None)?;
             }
-            IncomingMessage::Select { key } => {
-                self.selected_key = Some(key);
-            }
+            IncomingMessage::Select { .. } => unreachable!(),
             IncomingMessage::Expand { key } => {
                 self.selected_key = Some(key.clone());
-                self.expanded.insert(key);
+                if self.expanded.insert(key) {
+                    self.save_expanded();
+                }
                 self.push_state(None)?;
             }
             IncomingMessage::Collapse { key } => {
                 self.selected_key = Some(key.clone());
                 collapse_with_descendants(&mut self.expanded, &key);
+                self.save_expanded();
                 self.push_state(None)?;
             }
             IncomingMessage::Activate { key } => {
@@ -257,11 +431,18 @@ impl Main {
                     host::open_location(path, 0, 0)?;
                 } else if self.expanded.contains(&key) {
                     collapse_with_descendants(&mut self.expanded, &key);
+                    self.save_expanded();
                     self.push_state(None)?;
                 } else {
                     self.expanded.insert(key);
+                    self.save_expanded();
                     self.push_state(None)?;
                 }
+            }
+            IncomingMessage::CopyPath { key, relative } => {
+                self.selected_key = Some(key.clone());
+                self.copy_item_path(&key, relative);
+                self.push_state(None)?;
             }
         }
         Ok(())
@@ -270,24 +451,46 @@ impl Main {
 
 impl Plugin for Main {
     fn activate(&mut self, _ctx: &Context) -> Result<(), Error> {
+        self.load_prefs();
         let _ = host::subscribe(EventKind::FilesChanged);
+        let _ = host::subscribe(EventKind::EditorFocused);
         Ok(())
     }
 
     fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
+        self.load_prefs();
         let Some(project) = ctx.project() else {
             return;
         };
         let Ok(root) = project.root() else {
             return;
         };
-        let needs_refresh = events.iter().any(|event| match event {
-            Event::FilesChanged(change) => has_relevant_tree_change(change, &root),
-            _ => false,
-        });
+        let mut needs_refresh = false;
+        let mut focused_path: Option<String> = None;
+        for event in events {
+            match event {
+                Event::FilesChanged(change) => {
+                    if has_relevant_tree_change(change, &root) {
+                        needs_refresh = true;
+                    }
+                }
+                Event::EditorFocused(Some(path)) if self.always_select_opened_file => {
+                    focused_path = Some(path.clone());
+                }
+                _ => {}
+            }
+        }
+
         if needs_refresh && self.ensure_model(ctx, true).is_ok() {
             self.status_note = None;
-            let _ = self.push_state(None);
+            let reveal = focused_path
+                .as_deref()
+                .and_then(|p| self.select_file_path(p, ctx, false).ok().flatten());
+            let _ = self.push_state(reveal);
+        } else if let Some(path) = focused_path {
+            if let Ok(Some(reveal)) = self.select_file_path(&path, ctx, false) {
+                let _ = self.push_state(Some(reveal));
+            }
         }
     }
 
@@ -348,6 +551,11 @@ impl Views for Main {
                     self.compact_packages = !self.compact_packages;
                     let _ = self.push_state(None);
                 }
+                "toggle-flatten" => {
+                    self.status_note = None;
+                    self.flatten_packages = !self.flatten_packages;
+                    let _ = self.push_state(None);
+                }
                 "expand-selected" => {
                     self.expand_selected(ctx)?;
                     let _ = self.push_state(None);
@@ -358,6 +566,23 @@ impl Views for Main {
         }
         Ok(())
     }
+}
+
+fn expanded_storage_key(root: &str) -> String {
+    // FNV-1a 64-bit hash keeps storage keys short and free of path separators.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in root.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("expanded:{hash:016x}")
+}
+
+fn format_copy_path(root: &str, rel_path: &str, relative: bool) -> String {
+    if relative || root.is_empty() {
+        return rel_path.to_string();
+    }
+    format!("{}/{}", root.trim_end_matches('/'), rel_path.trim_start_matches('/'))
 }
 
 fn has_relevant_tree_change(change: &FilesChanged, project_root: &str) -> bool {
@@ -489,6 +714,7 @@ mod tests {
             &model,
             "app/src/main/kotlin/id/sayuti/tagihanku/ui/bills/SummaryScreen.kt",
             true,
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -505,6 +731,7 @@ mod tests {
         let nested_keys = ancestor_keys_for_file(
             &model,
             "app/src/main/kotlin/id/sayuti/tagihanku/ui/bills/SummaryScreen.kt",
+            false,
             false,
         )
         .unwrap();
@@ -523,19 +750,19 @@ mod tests {
 
         // Manifest, res, test, gradle scripts
         assert_eq!(
-            ancestor_keys_for_file(&model, "app/src/main/AndroidManifest.xml", true).unwrap(),
+            ancestor_keys_for_file(&model, "app/src/main/AndroidManifest.xml", true, false).unwrap(),
             vec!["mod:app", "mod:app/manifests"]
         );
         assert_eq!(
-            ancestor_keys_for_file(&model, "app/src/main/res/values/strings.xml", true).unwrap(),
+            ancestor_keys_for_file(&model, "app/src/main/res/values/strings.xml", true, false).unwrap(),
             vec!["mod:app", "mod:app/res", "mod:app/res/values"]
         );
         assert_eq!(
-            ancestor_keys_for_file(&model, "app/src/test/kotlin/id/sayuti/tagihanku/SummaryTest.kt", true).unwrap(),
+            ancestor_keys_for_file(&model, "app/src/test/kotlin/id/sayuti/tagihanku/SummaryTest.kt", true, false).unwrap(),
             vec!["mod:app", "mod:app/src", "mod:app/src/set:test/id/sayuti/tagihanku"]
         );
         assert_eq!(
-            ancestor_keys_for_file(&model, "settings.gradle.kts", true).unwrap(),
+            ancestor_keys_for_file(&model, "settings.gradle.kts", true, false).unwrap(),
             vec!["gradle"]
         );
     }
@@ -546,7 +773,7 @@ mod tests {
         let mut expanded = BTreeSet::new();
 
         // Expanding res should expand res and its child dirs, NOT kotlin or gradle
-        assert!(expand_subtree(&model, "mod:app/res", true, &mut expanded));
+        assert!(expand_subtree(&model, "mod:app/res", true, false, &mut expanded));
         assert!(expanded.contains("mod:app/res"));
         assert!(expanded.contains("mod:app/res/drawable"));
         assert!(expanded.contains("mod:app/res/values"));
@@ -554,7 +781,7 @@ mod tests {
         assert!(!expanded.contains("gradle"));
 
         // Expanding a compact package expands its nested descendants too
-        assert!(expand_subtree(&model, "mod:app/src/id/sayuti/tagihanku", true, &mut expanded));
+        assert!(expand_subtree(&model, "mod:app/src/id/sayuti/tagihanku", true, false, &mut expanded));
         assert!(expanded.contains("mod:app/src/id/sayuti/tagihanku"));
         assert!(expanded.contains("mod:app/src/id/sayuti/tagihanku/ui/bills"));
     }
@@ -590,6 +817,9 @@ mod tests {
             model: Some(model),
             expanded,
             compact_packages: true,
+            flatten_packages: false,
+            always_select_opened_file: true,
+            prefs_loaded: true,
             selected_key: Some(file_key("app/src/main/AndroidManifest.xml")),
             status_note: Some("Located AndroidManifest.xml".into()),
         };
@@ -598,6 +828,8 @@ mod tests {
         assert_eq!(json["op"], "state");
         assert_eq!(json["kind"], "tree");
         assert_eq!(json["compact"], true);
+        assert_eq!(json["flatten"], false);
+        assert_eq!(json["alwaysSelect"], true);
         assert_eq!(json["selectedKey"], "file:app/src/main/AndroidManifest.xml");
         assert_eq!(json["revealKey"], "file:app/src/main/AndroidManifest.xml");
         assert_eq!(json["status"], "Located AndroidManifest.xml");
@@ -605,10 +837,85 @@ mod tests {
 
         let parsed: IncomingMessage = serde_json::from_str(r#"{"op":"select-opened-file"}"#).unwrap();
         assert!(matches!(parsed, IncomingMessage::SelectOpenedFile));
+        let parsed: IncomingMessage = serde_json::from_str(r#"{"op":"toggle-flatten"}"#).unwrap();
+        assert!(matches!(parsed, IncomingMessage::ToggleFlatten));
+        let parsed: IncomingMessage = serde_json::from_str(r#"{"op":"toggle-always-select"}"#).unwrap();
+        assert!(matches!(parsed, IncomingMessage::ToggleAlwaysSelect));
+        let parsed: IncomingMessage =
+            serde_json::from_str(r#"{"op":"copy-path","key":"file:app/src/main/AndroidManifest.xml","relative":true}"#)
+                .unwrap();
+        assert!(matches!(parsed, IncomingMessage::CopyPath { key, relative: true } if key == "file:app/src/main/AndroidManifest.xml"));
         let parsed: IncomingMessage = serde_json::from_str(r#"{"op":"expand","key":"mod:app/res"}"#).unwrap();
         assert!(matches!(parsed, IncomingMessage::Expand { key } if key == "mod:app/res"));
         let parsed: IncomingMessage = serde_json::from_str(r#"{"op":"activate","key":"file:settings.gradle.kts"}"#).unwrap();
         assert!(matches!(parsed, IncomingMessage::Activate { key } if key == "file:settings.gradle.kts"));
+    }
+
+    #[test]
+    fn persists_prefs_format_and_formats_copy_paths() {
+        let prefs = PersistedPrefs {
+            compact_packages: false,
+            flatten_packages: true,
+            always_select_opened_file: true,
+        };
+        let raw = serde_json::to_string(&prefs).unwrap();
+        let decoded: PersistedPrefs = serde_json::from_str(&raw).unwrap();
+        assert_eq!(decoded, prefs);
+
+        let k1 = expanded_storage_key("/home/user/proj-a");
+        let k2 = expanded_storage_key("/home/user/proj-b");
+        assert!(k1.starts_with("expanded:"));
+        assert_eq!(k1, expanded_storage_key("/home/user/proj-a"));
+        assert_ne!(k1, k2);
+
+        assert_eq!(
+            format_copy_path("/home/user/app/", "app/src/main/AndroidManifest.xml", false),
+            "/home/user/app/app/src/main/AndroidManifest.xml"
+        );
+        assert_eq!(
+            format_copy_path("/home/user/app", "app/src/main/AndroidManifest.xml", true),
+            "app/src/main/AndroidManifest.xml"
+        );
+        assert_eq!(
+            format_copy_path("", "settings.gradle.kts", false),
+            "settings.gradle.kts"
+        );
+    }
+
+    #[test]
+    fn flattens_packages_and_locates_and_expands_them() {
+        let model = build_model_with_root(&sample_files(), "");
+        let mut expanded = BTreeSet::new();
+        expanded.insert("mod:app".into());
+        expanded.insert("mod:app/src".into());
+
+        let rows = render_rows(&model, &expanded, true, true);
+        assert!(rows.iter().any(|r| r.label == "id.sayuti.tagihanku" && r.parent.as_deref() == Some("mod:app/src")));
+        assert!(
+            rows.iter()
+                .any(|r| r.label == "id.sayuti.tagihanku.ui.bills" && r.parent.as_deref() == Some("mod:app/src"))
+        );
+        assert!(rows.iter().any(|r| r.label == "id.sayuti.tagihanku" && r.detail.as_deref() == Some("(test)")));
+        // Files stay hidden until flat package is expanded
+        assert!(!rows.iter().any(|r| r.label == "SummaryScreen.kt"));
+
+        let ancestors = ancestor_keys_for_file(
+            &model,
+            "app/src/main/kotlin/id/sayuti/tagihanku/ui/bills/SummaryScreen.kt",
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            ancestors,
+            vec!["mod:app", "mod:app/src", "mod:app/src/flat:id.sayuti.tagihanku.ui.bills"]
+        );
+
+        assert!(expand_subtree(&model, "mod:app/src", true, true, &mut expanded));
+        let expanded_rows = render_rows(&model, &expanded, true, true);
+        assert!(expanded_rows.iter().any(|r| r.label == "MainActivity.kt"));
+        assert!(expanded_rows.iter().any(|r| r.label == "SummaryScreen.kt"));
+        assert!(expanded_rows.iter().any(|r| r.label == "SummaryTest.kt"));
     }
 
     #[test]

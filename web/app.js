@@ -4,13 +4,16 @@
   const TOOLBAR_ICONS = {
     "select-opened-file":
       '<circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8 1.5v2.2M8 12.3v2.2M1.5 8h2.2M12.3 8h2.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>',
-    "toggle-compact":
-      '<path d="M2.2 4.5a1 1 0 0 1 1-1h3l1.2 1.4h5.4a1 1 0 0 1 1 1v5.6a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><circle cx="6.2" cy="8.5" r="1.4" fill="none" stroke="currentColor" stroke-width="1.3"/>',
     "expand-selected":
       '<path d="M5.2 6.2 8 3.4l2.8 2.8M5.2 9.8 8 12.6l2.8-2.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
     "collapse-all":
       '<path d="M5.2 3.8 8 6.6l2.8-2.8M5.2 12.2 8 9.4l2.8 2.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
+    "view-options":
+      '<path d="M2.5 5h11M2.5 11h11" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><circle cx="6" cy="5" r="1.7" fill="var(--openidea-bg, #2b2d30)" stroke="currentColor" stroke-width="1.3"/><circle cx="10.2" cy="11" r="1.7" fill="var(--openidea-bg, #2b2d30)" stroke="currentColor" stroke-width="1.3"/>',
   };
+
+  const CHECK_SVG =
+    '<path d="M3 8.2 6.2 11.4 13 4.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>';
 
   const CHEVRON_SVG =
     '<path d="M4.5 2.8 7.7 6l-3.2 3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>';
@@ -67,19 +70,275 @@
   }
 
   const treeEl = document.getElementById("tree");
+  const bodyEl = document.getElementById("body");
   const emptyEl = document.getElementById("empty");
   const statusEl = document.getElementById("status");
-  const compactBtn = document.querySelector('[data-action="toggle-compact"]');
+  const optionsBtn = document.getElementById("options-btn");
+  const optionsMenu = document.getElementById("options-menu");
+  const contextMenu = document.getElementById("context-menu");
+  const menuCompact = document.getElementById("menu-compact");
+  const menuFlatten = document.getElementById("menu-flatten");
+  const menuAlwaysSelect = document.getElementById("menu-always-select");
+
+  let viewState = { compact: true, flatten: false, alwaysSelect: false };
+
+  function closeContextMenu() {
+    if (!contextMenu || contextMenu.hidden) return;
+    contextMenu.hidden = true;
+    contextMenu.replaceChildren();
+  }
+
+  function setMenuOpen(open) {
+    if (!optionsBtn || !optionsMenu) return;
+    if (open) closeContextMenu();
+    optionsMenu.hidden = !open;
+    optionsBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      const rect = optionsBtn.getBoundingClientRect();
+      const menuWidth = optionsMenu.offsetWidth || 220;
+      const rightEdge = Math.max(6, Math.min(rect.right, window.innerWidth - 6));
+      const left = Math.max(6, rightEdge - menuWidth);
+      optionsMenu.style.top = `${Math.round(rect.bottom + 3)}px`;
+      optionsMenu.style.left = `${Math.round(left)}px`;
+      optionsMenu.style.right = "auto";
+      const first = Array.from(optionsMenu.querySelectorAll(".menu-item")).find((el) => !el.disabled);
+      if (first) first.focus({ preventScroll: true });
+    }
+  }
+
+  function closeMenu(restoreFocus = false) {
+    if (!optionsMenu || optionsMenu.hidden) return;
+    setMenuOpen(false);
+    if (restoreFocus && optionsBtn) optionsBtn.focus({ preventScroll: true });
+  }
+
+  function makeMenuItem({ label, checked = null, disabled = false, onSelect }) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "menu-item";
+    if (checked === null) {
+      btn.setAttribute("role", "menuitem");
+    } else {
+      btn.setAttribute("role", "menuitemcheckbox");
+      btn.setAttribute("aria-checked", checked ? "true" : "false");
+    }
+    btn.disabled = disabled;
+
+    const check = document.createElement("span");
+    check.className = "menu-check";
+    check.setAttribute("aria-hidden", "true");
+    if (checked) check.appendChild(makeSvg(CHECK_SVG));
+    btn.appendChild(check);
+
+    const text = document.createElement("span");
+    text.className = "menu-label";
+    text.textContent = label;
+    btn.appendChild(text);
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (disabled) return;
+      closeContextMenu();
+      onSelect();
+    });
+    return btn;
+  }
+
+  function makeMenuSeparator() {
+    const sep = document.createElement("div");
+    sep.className = "menu-separator";
+    sep.setAttribute("role", "separator");
+    return sep;
+  }
+
+  function openContextMenu(clientX, clientY, item) {
+    if (!contextMenu) return;
+    closeMenu();
+    const frag = document.createDocumentFragment();
+
+    if (item && !item.expandable) {
+      // File context menu
+      frag.appendChild(
+        makeMenuItem({
+          label: "Open",
+          onSelect: () => post({ op: "activate", key: item.key }),
+        })
+      );
+      frag.appendChild(makeMenuSeparator());
+      frag.appendChild(
+        makeMenuItem({
+          label: "Copy Path",
+          onSelect: () => post({ op: "copy-path", key: item.key, relative: false }),
+        })
+      );
+      frag.appendChild(
+        makeMenuItem({
+          label: "Copy Relative Path",
+          onSelect: () => post({ op: "copy-path", key: item.key, relative: true }),
+        })
+      );
+    } else if (item && item.expandable) {
+      // Folder context menu
+      frag.appendChild(
+        makeMenuItem({
+          label: item.expanded ? "Collapse" : "Expand",
+          onSelect: () => post({ op: item.expanded ? "collapse" : "expand", key: item.key }),
+        })
+      );
+      frag.appendChild(
+        makeMenuItem({
+          label: "Expand All in Folder",
+          onSelect: () => post({ op: "expand-selected" }),
+        })
+      );
+      frag.appendChild(
+        makeMenuItem({
+          label: "Collapse All",
+          onSelect: () => post({ op: "collapse-all" }),
+        })
+      );
+    } else {
+      // Empty tree area context menu
+      frag.appendChild(
+        makeMenuItem({
+          label: "Compact Middle Packages",
+          checked: viewState.compact && !viewState.flatten,
+          disabled: viewState.flatten,
+          onSelect: () => post({ op: "toggle-compact" }),
+        })
+      );
+      frag.appendChild(
+        makeMenuItem({
+          label: "Flatten Packages",
+          checked: viewState.flatten,
+          onSelect: () => post({ op: "toggle-flatten" }),
+        })
+      );
+      frag.appendChild(
+        makeMenuItem({
+          label: "Always Select Opened File",
+          checked: viewState.alwaysSelect,
+          onSelect: () => post({ op: "toggle-always-select" }),
+        })
+      );
+      frag.appendChild(makeMenuSeparator());
+      frag.appendChild(
+        makeMenuItem({
+          label: "Refresh",
+          onSelect: () => post({ op: "refresh" }),
+        })
+      );
+    }
+
+    contextMenu.replaceChildren(frag);
+    contextMenu.hidden = false;
+
+    const menuWidth = contextMenu.offsetWidth || 210;
+    const menuHeight = contextMenu.offsetHeight || 120;
+    const maxX = Math.max(6, window.innerWidth - menuWidth - 6);
+    const maxY = Math.max(6, window.innerHeight - menuHeight - 6);
+    contextMenu.style.left = `${Math.max(6, Math.min(clientX, maxX))}px`;
+    contextMenu.style.top = `${Math.max(6, Math.min(clientY, maxY))}px`;
+    contextMenu.style.right = "auto";
+
+    const first = Array.from(contextMenu.querySelectorAll(".menu-item")).find((el) => !el.disabled);
+    if (first) first.focus({ preventScroll: true });
+  }
+
+  function wireMenuKeyboard(menuEl, onClose) {
+    if (!menuEl) return;
+    menuEl.addEventListener("keydown", (e) => {
+      const enabled = Array.from(menuEl.querySelectorAll(".menu-item")).filter((el) => !el.disabled);
+      const idx = enabled.indexOf(document.activeElement);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose(true);
+      } else if (e.key === "ArrowDown" && enabled.length) {
+        e.preventDefault();
+        enabled[(idx + 1 + enabled.length) % enabled.length].focus();
+      } else if (e.key === "ArrowUp" && enabled.length) {
+        e.preventDefault();
+        enabled[(idx - 1 + enabled.length) % enabled.length].focus();
+      }
+    });
+  }
 
   // Hydrate toolbar icons
   for (const btn of document.querySelectorAll(".icon-btn[data-action]")) {
     const action = btn.dataset.action;
     const svgBody = TOOLBAR_ICONS[action];
     if (svgBody) btn.appendChild(makeSvg(svgBody));
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", (e) => {
+      if (action === "view-options") {
+        e.stopPropagation();
+        setMenuOpen(optionsMenu.hidden);
+        return;
+      }
+      closeMenu();
+      closeContextMenu();
       post({ op: action });
     });
   }
+
+  for (const item of optionsMenu.querySelectorAll(".menu-item[data-menu-op]")) {
+    item.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (item.disabled) return;
+      const op = item.dataset.menuOp;
+      closeMenu();
+      post({ op });
+    });
+  }
+
+  wireMenuKeyboard(optionsMenu, (restore) => closeMenu(restore));
+  wireMenuKeyboard(contextMenu, () => {
+    closeContextMenu();
+    if (treeEl && !treeEl.hidden) treeEl.focus({ preventScroll: true });
+  });
+
+  // Block default WebKit/browser context menu everywhere and open custom menu in tree area.
+  document.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (bodyEl && bodyEl.contains(e.target)) {
+      const row = e.target.closest(".row");
+      const item = row ? itemByKey.get(row.dataset.key) || null : null;
+      if (item) {
+        selectKey(item.key, true);
+      }
+      openContextMenu(e.clientX, e.clientY, item);
+    } else {
+      closeContextMenu();
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!optionsMenu.hidden && !optionsMenu.contains(e.target) && !optionsBtn.contains(e.target)) {
+      closeMenu();
+    }
+    if (contextMenu && !contextMenu.hidden && !contextMenu.contains(e.target)) {
+      closeContextMenu();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!optionsMenu.hidden) closeMenu(true);
+      if (contextMenu && !contextMenu.hidden) {
+        closeContextMenu();
+        if (treeEl && !treeEl.hidden) treeEl.focus({ preventScroll: true });
+      }
+    }
+  });
+  if (bodyEl) {
+    bodyEl.addEventListener("scroll", () => closeContextMenu(), { passive: true });
+  }
+  window.addEventListener("blur", () => {
+    closeMenu();
+    closeContextMenu();
+  });
+  window.addEventListener("resize", () => {
+    closeMenu();
+    closeContextMenu();
+  });
 
   let currentItems = [];
   let itemByKey = new Map();
@@ -97,11 +356,21 @@
     return depth;
   }
 
-  function updateCompactButton(compact) {
-    if (!compactBtn) return;
-    const label = compact ? "Uncompact Middle Packages" : "Compact Middle Packages";
-    compactBtn.title = label;
-    compactBtn.setAttribute("aria-label", label);
+  function setCheck(btn, checked) {
+    if (!btn) return;
+    btn.setAttribute("aria-checked", checked ? "true" : "false");
+    const slot = btn.querySelector(".menu-check");
+    if (!slot) return;
+    slot.replaceChildren();
+    if (checked) slot.appendChild(makeSvg(CHECK_SVG));
+  }
+
+  function updateViewOptionsMenu(compact, flatten, alwaysSelect) {
+    viewState = { compact, flatten, alwaysSelect };
+    setCheck(menuFlatten, flatten);
+    setCheck(menuCompact, compact && !flatten);
+    setCheck(menuAlwaysSelect, alwaysSelect);
+    if (menuCompact) menuCompact.disabled = flatten;
   }
 
   function updateSelectionDom(scrollIntoView) {
@@ -198,7 +467,11 @@
   }
 
   function applyState(state) {
-    updateCompactButton(Boolean(state.compact));
+    updateViewOptionsMenu(
+      Boolean(state.compact),
+      Boolean(state.flatten),
+      Boolean(state.alwaysSelect)
+    );
     selectedKey = state.selectedKey ?? null;
 
     if (state.kind === "message") {

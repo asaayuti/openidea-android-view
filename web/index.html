@@ -21,13 +21,6 @@
           <button
             type="button"
             class="icon-btn"
-            data-action="toggle-compact"
-            title="Uncompact Middle Packages"
-            aria-label="Uncompact Middle Packages"
-          ></button>
-          <button
-            type="button"
-            class="icon-btn"
             data-action="expand-selected"
             title="Expand Selected"
             aria-label="Expand Selected"
@@ -39,8 +32,82 @@
             title="Collapse All"
             aria-label="Collapse All"
           ></button>
+          <button
+            type="button"
+            class="icon-btn"
+            id="options-btn"
+            data-action="view-options"
+            title="View Options"
+            aria-label="View Options"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="options-menu"
+          ></button>
         </div>
       </header>
+
+      <div
+        class="menu"
+        id="options-menu"
+        role="menu"
+        aria-label="View Options"
+        hidden
+      >
+        <div class="menu-section">Tree Appearance</div>
+        <button
+          type="button"
+          class="menu-item"
+          id="menu-compact"
+          role="menuitemcheckbox"
+          aria-checked="true"
+          data-menu-op="toggle-compact"
+        >
+          <span class="menu-check" aria-hidden="true"></span>
+          <span class="menu-label">Compact Middle Packages</span>
+        </button>
+        <button
+          type="button"
+          class="menu-item"
+          id="menu-flatten"
+          role="menuitemcheckbox"
+          aria-checked="false"
+          data-menu-op="toggle-flatten"
+        >
+          <span class="menu-check" aria-hidden="true"></span>
+          <span class="menu-label">Flatten Packages</span>
+        </button>
+        <div class="menu-separator" role="separator"></div>
+        <button
+          type="button"
+          class="menu-item"
+          id="menu-always-select"
+          role="menuitemcheckbox"
+          aria-checked="false"
+          data-menu-op="toggle-always-select"
+        >
+          <span class="menu-check" aria-hidden="true"></span>
+          <span class="menu-label">Always Select Opened File</span>
+        </button>
+        <div class="menu-separator" role="separator"></div>
+        <button
+          type="button"
+          class="menu-item"
+          id="menu-refresh"
+          role="menuitem"
+          data-menu-op="refresh"
+        >
+          <span class="menu-check" aria-hidden="true"></span>
+          <span class="menu-label">Refresh</span>
+        </button>
+      </div>
+
+      <div
+        class="menu"
+        id="context-menu"
+        role="menu"
+        aria-label="Context Menu"
+        hidden
+      ></div>
 
       <main class="body" id="body">
         <div class="empty" id="empty">Loading…</div>

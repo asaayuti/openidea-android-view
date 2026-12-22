@@ -13,7 +13,8 @@ wasm = "dist/plugin.wasm"
 activation = ["on-view:android-project"]
 
 [capabilities]
-required = ["project.read", "editor.read", "events"]
+required = ["project.read", "editor.read", "events", "storage"]
+optional = ["clipboard"]
 
 [[contributes.views]]
 id = "android-project"

@@ -152,8 +152,33 @@ fn find_in_dir(
     false
 }
 
+fn collect_flat_packages<'a>(
+    node: &'a DirNode,
+    parent_dot: &str,
+    key_prefix: &str,
+    out: &mut Vec<(String, String, &'a DirNode)>,
+) {
+    for (name, child) in &node.dirs {
+        let dot = if parent_dot.is_empty() {
+            name.clone()
+        } else {
+            format!("{parent_dot}.{name}")
+        };
+        if !child.files.is_empty() {
+            let key = format!("{key_prefix}/flat:{dot}");
+            out.push((dot.clone(), key, child));
+        }
+        collect_flat_packages(child, &dot, key_prefix, out);
+    }
+}
+
 /// Return the exact list of folder keys that must be expanded to reveal `rel_path`.
-pub fn ancestor_keys_for_file(model: &AndroidTreeModel, rel_path: &str, compact_packages: bool) -> Option<Vec<String>> {
+pub fn ancestor_keys_for_file(
+    model: &AndroidTreeModel,
+    rel_path: &str,
+    compact_packages: bool,
+    flatten_packages: bool,
+) -> Option<Vec<String>> {
     if model.gradle_scripts.iter().any(|(_, _, rel)| rel == rel_path) {
         return Some(vec!["gradle".to_string()]);
     }
@@ -165,24 +190,50 @@ pub fn ancestor_keys_for_file(model: &AndroidTreeModel, rel_path: &str, compact_
         }
 
         let src_key = format!("{mk}/src");
-        let mut ancestors = vec![mk.clone(), src_key.clone()];
-        if find_in_dir(&m.main_src, &src_key, rel_path, compact_packages, &mut ancestors) {
-            return Some(ancestors);
-        }
+        if flatten_packages {
+            if m.main_src.files.iter().any(|(_, rel)| rel == rel_path) {
+                return Some(vec![mk.clone(), src_key]);
+            }
+            let mut flat = Vec::new();
+            collect_flat_packages(&m.main_src, "", &src_key, &mut flat);
+            for (_, key, node) in flat {
+                if node.files.iter().any(|(_, rel)| rel == rel_path) {
+                    return Some(vec![mk.clone(), src_key, key]);
+                }
+            }
+            for (source_set, tree) in &m.test_src {
+                if tree.files.iter().any(|(_, rel)| rel == rel_path) {
+                    return Some(vec![mk.clone(), src_key]);
+                }
+                let key_prefix = format!("{src_key}/set:{source_set}");
+                let mut flat_test = Vec::new();
+                collect_flat_packages(tree, "", &key_prefix, &mut flat_test);
+                for (_, key, node) in flat_test {
+                    if node.files.iter().any(|(_, rel)| rel == rel_path) {
+                        return Some(vec![mk.clone(), src_key, key]);
+                    }
+                }
+            }
+        } else {
+            let mut ancestors = vec![mk.clone(), src_key.clone()];
+            if find_in_dir(&m.main_src, &src_key, rel_path, compact_packages, &mut ancestors) {
+                return Some(ancestors);
+            }
 
-        for (source_set, tree) in &m.test_src {
-            let key_prefix = format!("{src_key}/set:{source_set}");
-            let mut test_ancestors = vec![mk.clone(), src_key.clone()];
-            for (name, child) in &tree.dirs {
-                let (_, key, target) = compact_chain(name, child, &key_prefix, compact_packages);
-                test_ancestors.push(key.clone());
-                if find_in_dir(target, &key, rel_path, compact_packages, &mut test_ancestors) {
+            for (source_set, tree) in &m.test_src {
+                let key_prefix = format!("{src_key}/set:{source_set}");
+                let mut test_ancestors = vec![mk.clone(), src_key.clone()];
+                for (name, child) in &tree.dirs {
+                    let (_, key, target) = compact_chain(name, child, &key_prefix, compact_packages);
+                    test_ancestors.push(key.clone());
+                    if find_in_dir(target, &key, rel_path, compact_packages, &mut test_ancestors) {
+                        return Some(test_ancestors);
+                    }
+                    test_ancestors.pop();
+                }
+                if tree.files.iter().any(|(_, rel)| rel == rel_path) {
                     return Some(test_ancestors);
                 }
-                test_ancestors.pop();
-            }
-            if tree.files.iter().any(|(_, rel)| rel == rel_path) {
-                return Some(test_ancestors);
             }
         }
 
@@ -453,12 +504,13 @@ fn collect_compact_keys(node: &DirNode, parent_key: &str, compact: bool, out: &m
     }
 }
 
-/// Expand the selected folder key and all of its descendant folders (honoring `compact_packages`).
-/// Returns `true` if `selected_key` matched a known folder in the model.
+/// Expand the selected folder key and all of its descendant folders (honoring `compact_packages`
+/// and `flatten_packages`). Returns `true` if `selected_key` matched a known folder in the model.
 pub fn expand_subtree(
     model: &AndroidTreeModel,
     selected_key: &str,
     compact_packages: bool,
+    flatten_packages: bool,
     expanded: &mut BTreeSet<String>,
 ) -> bool {
     if selected_key == "gradle" {
@@ -479,9 +531,24 @@ pub fn expand_subtree(
             let src_key = format!("{mk}/src");
             if !m.main_src.is_empty() || !m.test_src.is_empty() {
                 expanded.insert(src_key.clone());
-                collect_compact_keys(&m.main_src, &src_key, compact_packages, expanded);
-                for (source_set, tree) in &m.test_src {
-                    collect_compact_keys(tree, &format!("{src_key}/set:{source_set}"), compact_packages, expanded);
+                if flatten_packages {
+                    let mut flat = Vec::new();
+                    collect_flat_packages(&m.main_src, "", &src_key, &mut flat);
+                    for (_, key, _) in flat {
+                        expanded.insert(key);
+                    }
+                    for (source_set, tree) in &m.test_src {
+                        let mut flat_test = Vec::new();
+                        collect_flat_packages(tree, "", &format!("{src_key}/set:{source_set}"), &mut flat_test);
+                        for (_, key, _) in flat_test {
+                            expanded.insert(key);
+                        }
+                    }
+                } else {
+                    collect_compact_keys(&m.main_src, &src_key, compact_packages, expanded);
+                    for (source_set, tree) in &m.test_src {
+                        collect_compact_keys(tree, &format!("{src_key}/set:{source_set}"), compact_packages, expanded);
+                    }
                 }
             }
             if !m.res.is_empty() {
@@ -503,25 +570,57 @@ pub fn expand_subtree(
         let src_key = format!("{mk}/src");
         if selected_key == src_key {
             expanded.insert(src_key.clone());
-            collect_compact_keys(&m.main_src, &src_key, compact_packages, expanded);
-            for (source_set, tree) in &m.test_src {
-                collect_compact_keys(tree, &format!("{src_key}/set:{source_set}"), compact_packages, expanded);
+            if flatten_packages {
+                let mut flat = Vec::new();
+                collect_flat_packages(&m.main_src, "", &src_key, &mut flat);
+                for (_, key, _) in flat {
+                    expanded.insert(key);
+                }
+                for (source_set, tree) in &m.test_src {
+                    let mut flat_test = Vec::new();
+                    collect_flat_packages(tree, "", &format!("{src_key}/set:{source_set}"), &mut flat_test);
+                    for (_, key, _) in flat_test {
+                        expanded.insert(key);
+                    }
+                }
+            } else {
+                collect_compact_keys(&m.main_src, &src_key, compact_packages, expanded);
+                for (source_set, tree) in &m.test_src {
+                    collect_compact_keys(tree, &format!("{src_key}/set:{source_set}"), compact_packages, expanded);
+                }
             }
             return true;
         }
 
-        if let Some(target) = find_dir_by_key(&m.main_src, &src_key, selected_key, compact_packages) {
-            expanded.insert(selected_key.to_string());
-            collect_compact_keys(target, selected_key, compact_packages, expanded);
-            return true;
-        }
-
-        for (source_set, tree) in &m.test_src {
-            let key_prefix = format!("{src_key}/set:{source_set}");
-            if let Some(target) = find_dir_by_key(tree, &key_prefix, selected_key, compact_packages) {
+        if flatten_packages {
+            let mut flat = Vec::new();
+            collect_flat_packages(&m.main_src, "", &src_key, &mut flat);
+            if flat.iter().any(|(_, key, _)| key == selected_key) {
+                expanded.insert(selected_key.to_string());
+                return true;
+            }
+            for (source_set, tree) in &m.test_src {
+                let mut flat_test = Vec::new();
+                collect_flat_packages(tree, "", &format!("{src_key}/set:{source_set}"), &mut flat_test);
+                if flat_test.iter().any(|(_, key, _)| key == selected_key) {
+                    expanded.insert(selected_key.to_string());
+                    return true;
+                }
+            }
+        } else {
+            if let Some(target) = find_dir_by_key(&m.main_src, &src_key, selected_key, compact_packages) {
                 expanded.insert(selected_key.to_string());
                 collect_compact_keys(target, selected_key, compact_packages, expanded);
                 return true;
+            }
+
+            for (source_set, tree) in &m.test_src {
+                let key_prefix = format!("{src_key}/set:{source_set}");
+                if let Some(target) = find_dir_by_key(tree, &key_prefix, selected_key, compact_packages) {
+                    expanded.insert(selected_key.to_string());
+                    collect_compact_keys(target, selected_key, compact_packages, expanded);
+                    return true;
+                }
             }
         }
 
@@ -690,9 +789,14 @@ fn render_dir_node(
     }
 }
 
-/// Render the `AndroidTreeModel` into serializable rows honoring `expanded`
-/// and `compact_packages` (Android Studio's Compact Middle Packages).
-pub fn render_rows(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compact_packages: bool) -> Vec<TreeRow> {
+/// Render the `AndroidTreeModel` into serializable rows honoring `expanded`,
+/// `compact_packages` (Android Studio's Compact Middle Packages), and `flatten_packages`.
+pub fn render_rows(
+    model: &AndroidTreeModel,
+    expanded: &BTreeSet<String>,
+    compact_packages: bool,
+    flatten_packages: bool,
+) -> Vec<TreeRow> {
     let mut items = Vec::new();
 
     for m in &model.modules {
@@ -759,37 +863,122 @@ pub fn render_rows(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compac
                 expanded: open,
             });
             if open {
-                render_dir_node(&m.main_src, &k, "package", None, compact_packages, expanded, &mut items);
-                for (source_set, tree) in &m.test_src {
-                    if !tree.is_empty() {
-                        let detail = format!("({source_set})");
-                        let key_prefix = format!("{k}/set:{source_set}");
-                        for (name, child) in &tree.dirs {
-                            let (label, key, target) = compact_chain(name, child, &key_prefix, compact_packages);
-                            let child_open = expanded.contains(&key);
-                            items.push(TreeRow {
-                                key: key.clone(),
-                                parent: Some(k.clone()),
-                                label,
-                                icon: Some("folder-test".to_string()),
-                                detail: Some(detail.clone()),
-                                expandable: true,
-                                expanded: child_open,
-                            });
-                            if child_open {
-                                render_dir_node(target, &key, "package", None, compact_packages, expanded, &mut items);
+                if flatten_packages {
+                    let mut flat = Vec::new();
+                    collect_flat_packages(&m.main_src, "", &k, &mut flat);
+                    for (dot, key, node) in flat {
+                        let open_pkg = expanded.contains(&key);
+                        items.push(TreeRow {
+                            key: key.clone(),
+                            parent: Some(k.clone()),
+                            label: dot,
+                            icon: Some("package".to_string()),
+                            detail: None,
+                            expandable: true,
+                            expanded: open_pkg,
+                        });
+                        if open_pkg {
+                            for (fname, rel) in &node.files {
+                                items.push(TreeRow {
+                                    key: file_key(rel),
+                                    parent: Some(key.clone()),
+                                    label: fname.clone(),
+                                    icon: Some(icon_for_file(rel).to_string()),
+                                    detail: None,
+                                    expandable: false,
+                                    expanded: false,
+                                });
                             }
                         }
-                        for (fname, rel) in &tree.files {
-                            items.push(TreeRow {
-                                key: file_key(rel),
-                                parent: Some(k.clone()),
-                                label: fname.clone(),
-                                icon: Some(icon_for_file(rel).to_string()),
-                                detail: Some(detail.clone()),
-                                expandable: false,
-                                expanded: false,
-                            });
+                    }
+                    for (fname, rel) in &m.main_src.files {
+                        items.push(TreeRow {
+                            key: file_key(rel),
+                            parent: Some(k.clone()),
+                            label: fname.clone(),
+                            icon: Some(icon_for_file(rel).to_string()),
+                            detail: None,
+                            expandable: false,
+                            expanded: false,
+                        });
+                    }
+                    for (source_set, tree) in &m.test_src {
+                        if !tree.is_empty() {
+                            let detail = format!("({source_set})");
+                            let key_prefix = format!("{k}/set:{source_set}");
+                            let mut flat_test = Vec::new();
+                            collect_flat_packages(tree, "", &key_prefix, &mut flat_test);
+                            for (dot, key, node) in flat_test {
+                                let open_pkg = expanded.contains(&key);
+                                items.push(TreeRow {
+                                    key: key.clone(),
+                                    parent: Some(k.clone()),
+                                    label: dot,
+                                    icon: Some("folder-test".to_string()),
+                                    detail: Some(detail.clone()),
+                                    expandable: true,
+                                    expanded: open_pkg,
+                                });
+                                if open_pkg {
+                                    for (fname, rel) in &node.files {
+                                        items.push(TreeRow {
+                                            key: file_key(rel),
+                                            parent: Some(key.clone()),
+                                            label: fname.clone(),
+                                            icon: Some(icon_for_file(rel).to_string()),
+                                            detail: None,
+                                            expandable: false,
+                                            expanded: false,
+                                        });
+                                    }
+                                }
+                            }
+                            for (fname, rel) in &tree.files {
+                                items.push(TreeRow {
+                                    key: file_key(rel),
+                                    parent: Some(k.clone()),
+                                    label: fname.clone(),
+                                    icon: Some(icon_for_file(rel).to_string()),
+                                    detail: Some(detail.clone()),
+                                    expandable: false,
+                                    expanded: false,
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    render_dir_node(&m.main_src, &k, "package", None, compact_packages, expanded, &mut items);
+                    for (source_set, tree) in &m.test_src {
+                        if !tree.is_empty() {
+                            let detail = format!("({source_set})");
+                            let key_prefix = format!("{k}/set:{source_set}");
+                            for (name, child) in &tree.dirs {
+                                let (label, key, target) = compact_chain(name, child, &key_prefix, compact_packages);
+                                let child_open = expanded.contains(&key);
+                                items.push(TreeRow {
+                                    key: key.clone(),
+                                    parent: Some(k.clone()),
+                                    label,
+                                    icon: Some("folder-test".to_string()),
+                                    detail: Some(detail.clone()),
+                                    expandable: true,
+                                    expanded: child_open,
+                                });
+                                if child_open {
+                                    render_dir_node(target, &key, "package", None, compact_packages, expanded, &mut items);
+                                }
+                            }
+                            for (fname, rel) in &tree.files {
+                                items.push(TreeRow {
+                                    key: file_key(rel),
+                                    parent: Some(k.clone()),
+                                    label: fname.clone(),
+                                    icon: Some(icon_for_file(rel).to_string()),
+                                    detail: Some(detail.clone()),
+                                    expandable: false,
+                                    expanded: false,
+                                });
+                            }
                         }
                     }
                 }
@@ -850,5 +1039,5 @@ pub fn render_rows(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compac
 /// and `compact_packages` (Android Studio's Compact Middle Packages).
 #[cfg(test)]
 pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compact_packages: bool) -> Vec<TreeItem> {
-    render_rows(model, expanded, compact_packages).into_iter().map(Into::into).collect()
+    render_rows(model, expanded, compact_packages, false).into_iter().map(Into::into).collect()
 }
