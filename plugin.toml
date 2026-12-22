@@ -1,11 +1,11 @@
 id = "sayuti.android-view"
 name = "Android View"
-version = "0.2.0"
+version = "0.3.0"
 description = "Android Studio-style project tree tool window (manifests, kotlin+java, res, Gradle Scripts)."
 authors = ["sayuti"]
 homepage = "https://github.com/asaayuti/openidea-android-view"
 license = "MIT"
-change-notes = "0.2.0 — Migrate to headerless web view with right-aligned toolbar, add auto-refresh on file changes (events capability), and remove the manual Refresh button from the toolbar."
+change-notes = "0.3.0 — Add View Options menu (sliders icon) with Compact Middle Packages, Flatten Packages, Always Select Opened File, and Refresh; add custom right-click context menu (replacing the browser menu) with Open, Copy Path, Copy Relative Path (optional clipboard capability), and folder actions; persist preferences and expanded folders via storage; fix tree disappearing after actions following plugin reload/reclaim."
 categories = ["tools"]
 icon = "icon.svg"
 engines.openidea = "^1.3"
