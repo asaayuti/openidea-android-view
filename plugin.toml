@@ -8,7 +8,7 @@ license = "MIT"
 change-notes = "0.1.11 — Collapse descendant folders when collapsing a parent so re-opening a folder keeps its subfolders closed."
 categories = ["tools"]
 icon = "icon.svg"
-engines.openidea = "^1.2"
+engines.openidea = "^1.3"
 wasm = "dist/plugin.wasm"
 activation = ["on-view:android-project"]
 
@@ -20,6 +20,8 @@ id = "android-project"
 title = "Android"
 icon = "icon.svg"
 location = "left"
+web = "web/index.html"
+header = "none"
 
 [[contributes.commands]]
 id = "refresh"

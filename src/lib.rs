@@ -5,16 +5,51 @@ mod tree;
 
 use std::collections::BTreeSet;
 
-use openidea_plugin::views::{Body, Button, View, ViewEvent, Viewport, Views};
+use openidea_plugin::views::{Body, View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
+use serde::{Deserialize, Serialize};
 
 use crate::tree::{
-    AndroidTreeModel, ancestor_keys_for_file, build_model_with_root, default_expanded, expand_subtree,
-    file_path_from_key, relative_path, render_tree,
+    AndroidTreeModel, TreeRow, ancestor_keys_for_file, build_model_with_root, default_expanded,
+    expand_subtree, file_key, file_path_from_key, relative_path, render_rows,
 };
 
 const VIEW_ID: &str = "android-project";
 const MAX_FILES: u32 = 4096;
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+enum IncomingMessage {
+    Ready,
+    Refresh,
+    SelectOpenedFile,
+    ToggleCompact,
+    ExpandSelected,
+    CollapseAll,
+    Select { key: String },
+    Expand { key: String },
+    Collapse { key: String },
+    Activate { key: String },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+enum OutgoingMessage {
+    State {
+        kind: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        items: Option<Vec<TreeRow>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        compact: bool,
+        #[serde(rename = "selectedKey")]
+        selected_key: Option<String>,
+        #[serde(rename = "revealKey", skip_serializing_if = "Option::is_none")]
+        reveal_key: Option<String>,
+    },
+}
 
 pub struct Main {
     cached_root: Option<String>,
@@ -59,14 +94,67 @@ impl Main {
         Ok(self.model.is_some())
     }
 
-    fn select_opened_file(&mut self, ctx: &Invocation) -> Result<(), Error> {
+    fn state_message(&self, reveal_key: Option<String>) -> OutgoingMessage {
+        let Some(model) = self.model.as_ref() else {
+            return OutgoingMessage::State {
+                kind: "message",
+                message: Some("Open a project to use Android View.".into()),
+                items: None,
+                status: None,
+                compact: self.compact_packages,
+                selected_key: None,
+                reveal_key: None,
+            };
+        };
+
+        if model.modules.is_empty() && model.gradle_scripts.is_empty() {
+            return OutgoingMessage::State {
+                kind: "message",
+                message: Some("No Android modules or Gradle scripts found in this project.".into()),
+                items: None,
+                status: None,
+                compact: self.compact_packages,
+                selected_key: None,
+                reveal_key: None,
+            };
+        }
+
+        let mod_count = model.modules.len();
+        let script_count = model.gradle_scripts.len();
+        let items = render_rows(model, &self.expanded, self.compact_packages);
+        let status = match &self.status_note {
+            Some(note) => note.clone(),
+            None => format!(
+                "{mod_count} module{} · {script_count} Gradle script{}",
+                if mod_count == 1 { "" } else { "s" },
+                if script_count == 1 { "" } else { "s" },
+            ),
+        };
+
+        OutgoingMessage::State {
+            kind: "tree",
+            message: None,
+            items: Some(items),
+            status: Some(status),
+            compact: self.compact_packages,
+            selected_key: self.selected_key.clone(),
+            reveal_key,
+        }
+    }
+
+    fn push_state(&self, reveal_key: Option<String>) -> Result<(), Error> {
+        let msg = self.state_message(reveal_key);
+        let json = serde_json::to_string(&msg).map_err(|e| Error::Invalid(e.to_string()))?;
+        host::post_view_message(VIEW_ID, &json)
+    }
+
+    fn select_opened_file(&mut self, ctx: &Invocation) -> Result<Option<String>, Error> {
         let Some(editor) = ctx.editor() else {
             self.status_note = Some("No active editor".into());
-            host::refresh_view(VIEW_ID);
-            return Ok(());
+            return Ok(None);
         };
         if !self.ensure_model(ctx, false)? {
-            return Ok(());
+            return Ok(None);
         }
         let root = self.cached_root.clone().unwrap_or_default();
         let rel = relative_path(&editor.path(), &root);
@@ -82,13 +170,100 @@ impl Main {
                 for key in keys {
                     self.expanded.insert(key);
                 }
+                let fk = file_key(&rel);
+                self.selected_key = Some(fk.clone());
                 self.status_note = Some(format!("Located {file_name}"));
+                Ok(Some(fk))
             }
             None => {
                 self.status_note = Some(format!("{file_name} is not in Android view"));
+                Ok(None)
             }
         }
-        host::refresh_view(VIEW_ID);
+    }
+
+    fn expand_selected(&mut self, ctx: &Invocation) -> Result<(), Error> {
+        if self.ensure_model(ctx, false)? {
+            let key = self.selected_key.clone();
+            match key {
+                Some(sel) if file_path_from_key(&sel).is_some() => {
+                    self.status_note = Some("Select a folder to expand".into());
+                }
+                Some(sel) => {
+                    if let Some(model) = self.model.as_ref() {
+                        if expand_subtree(model, &sel, self.compact_packages, &mut self.expanded) {
+                            self.status_note = None;
+                        } else {
+                            self.status_note = Some("Select a folder to expand".into());
+                        }
+                    }
+                }
+                None => {
+                    self.status_note = Some("Select a folder first".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_message(&mut self, text: &str, ctx: &Invocation) -> Result<(), Error> {
+        let Ok(msg) = serde_json::from_str::<IncomingMessage>(text) else {
+            return Ok(());
+        };
+        match msg {
+            IncomingMessage::Ready => {
+                self.ensure_model(ctx, false)?;
+                self.push_state(None)?;
+            }
+            IncomingMessage::Refresh => {
+                self.status_note = None;
+                self.ensure_model(ctx, true)?;
+                self.push_state(None)?;
+            }
+            IncomingMessage::SelectOpenedFile => {
+                let reveal = self.select_opened_file(ctx)?;
+                self.push_state(reveal)?;
+            }
+            IncomingMessage::ToggleCompact => {
+                self.status_note = None;
+                self.compact_packages = !self.compact_packages;
+                self.push_state(None)?;
+            }
+            IncomingMessage::ExpandSelected => {
+                self.expand_selected(ctx)?;
+                self.push_state(None)?;
+            }
+            IncomingMessage::CollapseAll => {
+                self.status_note = None;
+                self.expanded.clear();
+                self.push_state(None)?;
+            }
+            IncomingMessage::Select { key } => {
+                self.selected_key = Some(key);
+            }
+            IncomingMessage::Expand { key } => {
+                self.selected_key = Some(key.clone());
+                self.expanded.insert(key);
+                self.push_state(None)?;
+            }
+            IncomingMessage::Collapse { key } => {
+                self.selected_key = Some(key.clone());
+                collapse_with_descendants(&mut self.expanded, &key);
+                self.push_state(None)?;
+            }
+            IncomingMessage::Activate { key } => {
+                self.selected_key = Some(key.clone());
+                if let Some(path) = file_path_from_key(&key) {
+                    host::open_location(path, 0, 0)?;
+                } else if self.expanded.contains(&key) {
+                    collapse_with_descendants(&mut self.expanded, &key);
+                    self.push_state(None)?;
+                } else {
+                    self.expanded.insert(key);
+                    self.push_state(None)?;
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -99,7 +274,7 @@ impl Plugin for Main {
             "refresh" => {
                 self.status_note = None;
                 self.ensure_model(ctx, true)?;
-                host::refresh_view(VIEW_ID);
+                let _ = self.push_state(None);
                 Ok(None)
             }
             "reveal" => {
@@ -107,8 +282,9 @@ impl Plugin for Main {
                 Ok(None)
             }
             "select-opened-file" => {
-                self.select_opened_file(ctx)?;
+                let reveal = self.select_opened_file(ctx)?;
                 let _ = host::reveal_view(VIEW_ID);
+                let _ = self.push_state(reveal);
                 Ok(None)
             }
             _ => Err(format!("unknown command {id}").into()),
@@ -117,53 +293,11 @@ impl Plugin for Main {
 }
 
 impl Views for Main {
-    fn render(&mut self, view: &str, _viewport: Option<Viewport>, ctx: &Invocation) -> Result<View, Error> {
+    fn render(&mut self, view: &str, _viewport: Option<Viewport>, _ctx: &Invocation) -> Result<View, Error> {
         if view != VIEW_ID {
             return Err(format!("unknown view {view}").into());
         }
-
-        if !self.ensure_model(ctx, false)? {
-            return Ok(View::new(Body::Message("Open a project to use Android View.".into()))
-                .button(Button::new("refresh", "Refresh").icon("refresh")));
-        }
-
-        let Some(model) = self.model.as_ref() else {
-            return Ok(View::new(Body::Message("Open a project to use Android View.".into()))
-                .button(Button::new("refresh", "Refresh").icon("refresh")));
-        };
-
-        if model.modules.is_empty() && model.gradle_scripts.is_empty() {
-            return Ok(
-                View::new(Body::Message("No Android modules or Gradle scripts found in this project.".into()))
-                    .button(Button::new("refresh", "Refresh").icon("refresh")),
-            );
-        }
-
-        let mod_count = model.modules.len();
-        let script_count = model.gradle_scripts.len();
-        let items = render_tree(model, &self.expanded, self.compact_packages);
-        let status = match &self.status_note {
-            Some(note) => note.clone(),
-            None => format!(
-                "{mod_count} module{} · {script_count} Gradle script{}",
-                if mod_count == 1 { "" } else { "s" },
-                if script_count == 1 { "" } else { "s" },
-            ),
-        };
-
-        let compact_label = if self.compact_packages {
-            "Uncompact Middle Packages"
-        } else {
-            "Compact Middle Packages"
-        };
-
-        Ok(View::new(Body::Tree(items))
-            .button(Button::new("refresh", "Refresh").icon("refresh"))
-            .button(Button::new("select-opened-file", "Select Opened File").icon("locate"))
-            .button(Button::new("toggle-compact", compact_label).icon("package"))
-            .button(Button::new("expand-selected", "Expand Selected").icon("expand-all"))
-            .button(Button::new("collapse-all", "Collapse All").icon("collapse-all"))
-            .status(&status))
+        Ok(View::new(Body::Message("Android View".into())))
     }
 
     fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
@@ -171,75 +305,33 @@ impl Views for Main {
             return Ok(());
         }
         match event {
+            ViewEvent::Message(text) => self.handle_message(&text, ctx)?,
             ViewEvent::Button(id) => match id.as_str() {
                 "refresh" => {
                     self.status_note = None;
                     self.ensure_model(ctx, true)?;
-                    host::refresh_view(VIEW_ID);
+                    let _ = self.push_state(None);
                 }
                 "select-opened-file" => {
-                    self.select_opened_file(ctx)?;
+                    let reveal = self.select_opened_file(ctx)?;
+                    let _ = self.push_state(reveal);
                 }
                 "collapse-all" => {
                     self.status_note = None;
                     self.expanded.clear();
-                    host::refresh_view(VIEW_ID);
+                    let _ = self.push_state(None);
                 }
                 "toggle-compact" => {
                     self.status_note = None;
                     self.compact_packages = !self.compact_packages;
-                    host::refresh_view(VIEW_ID);
+                    let _ = self.push_state(None);
                 }
                 "expand-selected" => {
-                    if self.ensure_model(ctx, false)? {
-                        let key = self.selected_key.clone();
-                        match key {
-                            Some(sel) if file_path_from_key(&sel).is_some() => {
-                                self.status_note = Some("Select a folder to expand".into());
-                            }
-                            Some(sel) => {
-                                if let Some(model) = self.model.as_ref() {
-                                    if expand_subtree(model, &sel, self.compact_packages, &mut self.expanded) {
-                                        self.status_note = None;
-                                    } else {
-                                        self.status_note = Some("Select a folder to expand".into());
-                                    }
-                                }
-                            }
-                            None => {
-                                self.status_note = Some("Select a folder first".into());
-                            }
-                        }
-                    }
-                    host::refresh_view(VIEW_ID);
+                    self.expand_selected(ctx)?;
+                    let _ = self.push_state(None);
                 }
                 _ => {}
             },
-            ViewEvent::Select(key) => {
-                self.selected_key = Some(key);
-            }
-            ViewEvent::Expand(key) => {
-                self.selected_key = Some(key.clone());
-                self.expanded.insert(key);
-                host::refresh_view(VIEW_ID);
-            }
-            ViewEvent::Collapse(key) => {
-                self.selected_key = Some(key.clone());
-                collapse_with_descendants(&mut self.expanded, &key);
-                host::refresh_view(VIEW_ID);
-            }
-            ViewEvent::Activate(key) => {
-                self.selected_key = Some(key.clone());
-                if let Some(path) = file_path_from_key(&key) {
-                    host::open_location(path, 0, 0)?;
-                } else if self.expanded.contains(&key) {
-                    collapse_with_descendants(&mut self.expanded, &key);
-                    host::refresh_view(VIEW_ID);
-                } else {
-                    self.expanded.insert(key);
-                    host::refresh_view(VIEW_ID);
-                }
-            }
             _ => {}
         }
         Ok(())
@@ -256,6 +348,7 @@ register_plugin!(Main, views);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tree::render_tree;
 
     fn sample_files() -> Vec<String> {
         vec![
@@ -453,5 +546,35 @@ mod tests {
         assert!(!expanded.contains("mod:app/src/id/sayuti/tagihanku/ui/bills"));
         assert!(expanded.contains("mod:app/src/id/sayuti/tagihanku"));
         assert!(expanded.contains("mod:app/res/values"));
+    }
+
+    #[test]
+    fn serializes_state_and_parses_incoming_messages() {
+        let model = build_model_with_root(&sample_files(), "");
+        let expanded = default_expanded(&model);
+        let plugin = Main {
+            cached_root: Some("/project".into()),
+            model: Some(model),
+            expanded,
+            compact_packages: true,
+            selected_key: Some(file_key("app/src/main/AndroidManifest.xml")),
+            status_note: Some("Located AndroidManifest.xml".into()),
+        };
+
+        let json = serde_json::to_value(plugin.state_message(Some(file_key("app/src/main/AndroidManifest.xml")))).unwrap();
+        assert_eq!(json["op"], "state");
+        assert_eq!(json["kind"], "tree");
+        assert_eq!(json["compact"], true);
+        assert_eq!(json["selectedKey"], "file:app/src/main/AndroidManifest.xml");
+        assert_eq!(json["revealKey"], "file:app/src/main/AndroidManifest.xml");
+        assert_eq!(json["status"], "Located AndroidManifest.xml");
+        assert!(json["items"].as_array().unwrap().iter().any(|i| i["label"] == "id.sayuti.tagihanku"));
+
+        let parsed: IncomingMessage = serde_json::from_str(r#"{"op":"select-opened-file"}"#).unwrap();
+        assert!(matches!(parsed, IncomingMessage::SelectOpenedFile));
+        let parsed: IncomingMessage = serde_json::from_str(r#"{"op":"expand","key":"mod:app/res"}"#).unwrap();
+        assert!(matches!(parsed, IncomingMessage::Expand { key } if key == "mod:app/res"));
+        let parsed: IncomingMessage = serde_json::from_str(r#"{"op":"activate","key":"file:settings.gradle.kts"}"#).unwrap();
+        assert!(matches!(parsed, IncomingMessage::Activate { key } if key == "file:settings.gradle.kts"));
     }
 }

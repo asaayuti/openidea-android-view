@@ -109,6 +109,8 @@ name = "openidea-plugin-sayuti-android-view"
 version = "0.1.11"
 dependencies = [
  "openidea-plugin",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

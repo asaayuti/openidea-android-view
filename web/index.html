@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Android</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <span class="title">Android</span>
+        <div class="toolbar" role="toolbar" aria-label="Android View actions">
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="refresh"
+            title="Refresh"
+            aria-label="Refresh"
+          ></button>
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="select-opened-file"
+            title="Select Opened File"
+            aria-label="Select Opened File"
+          ></button>
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="toggle-compact"
+            title="Uncompact Middle Packages"
+            aria-label="Uncompact Middle Packages"
+          ></button>
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="expand-selected"
+            title="Expand Selected"
+            aria-label="Expand Selected"
+          ></button>
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="collapse-all"
+            title="Collapse All"
+            aria-label="Collapse All"
+          ></button>
+        </div>
+      </header>
+
+      <main class="body" id="body">
+        <div class="empty" id="empty">Loading…</div>
+        <div
+          class="tree"
+          id="tree"
+          role="tree"
+          aria-label="Android Project"
+          tabindex="0"
+          hidden
+        ></div>
+      </main>
+
+      <footer class="status" id="status" hidden></footer>
+    </div>
+    <script src="./app.js"></script>
+  </body>
+</html>

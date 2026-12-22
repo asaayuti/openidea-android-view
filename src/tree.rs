@@ -3,8 +3,39 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openidea_plugin::views::TreeItem;
+use serde::Serialize;
 
 const FILE_KEY_PREFIX: &str = "file:";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TreeRow {
+    pub key: String,
+    pub parent: Option<String>,
+    pub label: String,
+    pub icon: Option<String>,
+    pub detail: Option<String>,
+    pub expandable: bool,
+    pub expanded: bool,
+}
+
+impl From<TreeRow> for TreeItem {
+    fn from(row: TreeRow) -> Self {
+        let mut item = TreeItem::new(&row.key, &row.label);
+        if let Some(parent) = row.parent {
+            item = item.parent(&parent);
+        }
+        if let Some(icon) = row.icon {
+            item = item.icon(&icon);
+        }
+        if let Some(detail) = row.detail {
+            item = item.detail(&detail);
+        }
+        if row.expandable {
+            item = item.expandable(row.expanded);
+        }
+        item
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirNode {
@@ -77,6 +108,10 @@ impl AndroidModule {
 pub struct AndroidTreeModel {
     pub modules: Vec<AndroidModule>,
     pub gradle_scripts: Vec<(String, String, String)>, // (label, detail, rel_path)
+}
+
+pub fn file_key(rel_path: &str) -> String {
+    format!("{FILE_KEY_PREFIX}{rel_path}")
 }
 
 pub fn file_path_from_key(key: &str) -> Option<&str> {
@@ -624,35 +659,40 @@ fn render_dir_node(
     top_detail: Option<&str>,
     compact: bool,
     expanded: &BTreeSet<String>,
-    items: &mut Vec<TreeItem>,
+    items: &mut Vec<TreeRow>,
 ) {
     for (name, child) in &node.dirs {
         let (label, key, target) = compact_chain(name, child, parent_key, compact);
         let open = expanded.contains(&key);
-        let mut item = TreeItem::new(&key, &label)
-            .parent(parent_key)
-            .icon(dir_icon)
-            .expandable(open);
-        if let Some(detail) = top_detail {
-            item = item.detail(detail);
-        }
-        items.push(item);
+        items.push(TreeRow {
+            key: key.clone(),
+            parent: Some(parent_key.to_string()),
+            label,
+            icon: Some(dir_icon.to_string()),
+            detail: top_detail.map(str::to_string),
+            expandable: true,
+            expanded: open,
+        });
         if open {
             render_dir_node(target, &key, dir_icon, None, compact, expanded, items);
         }
     }
     for (fname, rel) in &node.files {
-        items.push(
-            TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), fname)
-                .parent(parent_key)
-                .icon(icon_for_file(rel)),
-        );
+        items.push(TreeRow {
+            key: file_key(rel),
+            parent: Some(parent_key.to_string()),
+            label: fname.clone(),
+            icon: Some(icon_for_file(rel).to_string()),
+            detail: None,
+            expandable: false,
+            expanded: false,
+        });
     }
 }
 
-/// Render the `AndroidTreeModel` into a flat list of `TreeItem`s honoring `expanded`
+/// Render the `AndroidTreeModel` into serializable rows honoring `expanded`
 /// and `compact_packages` (Android Studio's Compact Middle Packages).
-pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compact_packages: bool) -> Vec<TreeItem> {
+pub fn render_rows(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compact_packages: bool) -> Vec<TreeRow> {
     let mut items = Vec::new();
 
     for m in &model.modules {
@@ -663,7 +703,15 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compac
         };
         let mk = module_key(&m.path);
         let mod_open = expanded.contains(&mk);
-        items.push(TreeItem::new(&mk, &mod_name).icon("module").expandable(mod_open));
+        items.push(TreeRow {
+            key: mk.clone(),
+            parent: None,
+            label: mod_name,
+            icon: Some("module".to_string()),
+            detail: None,
+            expandable: true,
+            expanded: mod_open,
+        });
 
         if !mod_open {
             continue;
@@ -673,14 +721,26 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compac
         if !m.manifests.is_empty() {
             let k = format!("{mk}/manifests");
             let open = expanded.contains(&k);
-            items.push(TreeItem::new(&k, "manifests").parent(&mk).icon("folder").expandable(open));
+            items.push(TreeRow {
+                key: k.clone(),
+                parent: Some(mk.clone()),
+                label: "manifests".to_string(),
+                icon: Some("folder".to_string()),
+                detail: None,
+                expandable: true,
+                expanded: open,
+            });
             if open {
                 for (label, rel) in &m.manifests {
-                    items.push(
-                        TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), label)
-                            .parent(&k)
-                            .icon(icon_for_file(rel)),
-                    );
+                    items.push(TreeRow {
+                        key: file_key(rel),
+                        parent: Some(k.clone()),
+                        label: label.clone(),
+                        icon: Some(icon_for_file(rel).to_string()),
+                        detail: None,
+                        expandable: false,
+                        expanded: false,
+                    });
                 }
             }
         }
@@ -689,12 +749,15 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compac
         if !m.main_src.is_empty() || !m.test_src.is_empty() {
             let k = format!("{mk}/src");
             let open = expanded.contains(&k);
-            items.push(
-                TreeItem::new(&k, m.src_label())
-                    .parent(&mk)
-                    .icon("folder-source")
-                    .expandable(open),
-            );
+            items.push(TreeRow {
+                key: k.clone(),
+                parent: Some(mk.clone()),
+                label: m.src_label().to_string(),
+                icon: Some("folder-source".to_string()),
+                detail: None,
+                expandable: true,
+                expanded: open,
+            });
             if open {
                 render_dir_node(&m.main_src, &k, "package", None, compact_packages, expanded, &mut items);
                 for (source_set, tree) in &m.test_src {
@@ -704,24 +767,29 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compac
                         for (name, child) in &tree.dirs {
                             let (label, key, target) = compact_chain(name, child, &key_prefix, compact_packages);
                             let child_open = expanded.contains(&key);
-                            items.push(
-                                TreeItem::new(&key, &label)
-                                    .parent(&k)
-                                    .icon("folder-test")
-                                    .detail(&detail)
-                                    .expandable(child_open),
-                            );
+                            items.push(TreeRow {
+                                key: key.clone(),
+                                parent: Some(k.clone()),
+                                label,
+                                icon: Some("folder-test".to_string()),
+                                detail: Some(detail.clone()),
+                                expandable: true,
+                                expanded: child_open,
+                            });
                             if child_open {
                                 render_dir_node(target, &key, "package", None, compact_packages, expanded, &mut items);
                             }
                         }
                         for (fname, rel) in &tree.files {
-                            items.push(
-                                TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), fname)
-                                    .parent(&k)
-                                    .icon(icon_for_file(rel))
-                                    .detail(&detail),
-                            );
+                            items.push(TreeRow {
+                                key: file_key(rel),
+                                parent: Some(k.clone()),
+                                label: fname.clone(),
+                                icon: Some(icon_for_file(rel).to_string()),
+                                detail: Some(detail.clone()),
+                                expandable: false,
+                                expanded: false,
+                            });
                         }
                     }
                 }
@@ -732,7 +800,15 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compac
         if !m.res.is_empty() {
             let k = format!("{mk}/res");
             let open = expanded.contains(&k);
-            items.push(TreeItem::new(&k, "res").parent(&mk).icon("folder-resources").expandable(open));
+            items.push(TreeRow {
+                key: k.clone(),
+                parent: Some(mk.clone()),
+                label: "res".to_string(),
+                icon: Some("folder-resources".to_string()),
+                detail: None,
+                expandable: true,
+                expanded: open,
+            });
             if open {
                 render_dir_node(&m.res, &k, "folder", None, false, expanded, &mut items);
             }
@@ -743,18 +819,36 @@ pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compac
     if !model.gradle_scripts.is_empty() {
         let gk = "gradle";
         let open = expanded.contains(gk);
-        items.push(TreeItem::new(gk, "Gradle Scripts").icon("file-gradle").expandable(open));
+        items.push(TreeRow {
+            key: gk.to_string(),
+            parent: None,
+            label: "Gradle Scripts".to_string(),
+            icon: Some("file-gradle".to_string()),
+            detail: None,
+            expandable: true,
+            expanded: open,
+        });
         if open {
             for (label, detail, rel) in &model.gradle_scripts {
-                items.push(
-                    TreeItem::new(&format!("{FILE_KEY_PREFIX}{rel}"), label)
-                        .parent(gk)
-                        .icon(icon_for_file(rel))
-                        .detail(detail),
-                );
+                items.push(TreeRow {
+                    key: file_key(rel),
+                    parent: Some(gk.to_string()),
+                    label: label.clone(),
+                    icon: Some(icon_for_file(rel).to_string()),
+                    detail: Some(detail.clone()),
+                    expandable: false,
+                    expanded: false,
+                });
             }
         }
     }
 
     items
+}
+
+/// Render the `AndroidTreeModel` into a flat list of `TreeItem`s honoring `expanded`
+/// and `compact_packages` (Android Studio's Compact Middle Packages).
+#[cfg(test)]
+pub fn render_tree(model: &AndroidTreeModel, expanded: &BTreeSet<String>, compact_packages: bool) -> Vec<TreeItem> {
+    render_rows(model, expanded, compact_packages).into_iter().map(Into::into).collect()
 }

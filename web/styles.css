@@ -1,0 +1,244 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--openidea-fg, #d4d4d4);
+  font-family: var(--openidea-font-ui, system-ui, -apple-system, sans-serif);
+  font-size: var(--openidea-font-size, 13px);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--openidea-corner-inset-height, 34px);
+  height: var(--openidea-corner-inset-height, 34px);
+  padding: 0 var(--openidea-corner-inset-width, 64px) 0 12px;
+  border-bottom: 1px solid var(--openidea-border, rgba(255, 255, 255, 0.1));
+}
+
+.title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--openidea-fg-strong, var(--openidea-fg, #e6e6e6));
+}
+
+.toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--openidea-radius-toolbar-button, 4px);
+  background: transparent;
+  color: var(--openidea-fg, #d4d4d4);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  background: var(--openidea-bg-toolbar-hover, var(--openidea-bg-hover, rgba(255, 255, 255, 0.08)));
+}
+
+.icon-btn:focus-visible {
+  outline: 1px solid var(--openidea-focus-ring, #4c8bf5);
+  outline-offset: -1px;
+}
+
+.icon-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+.empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  text-align: center;
+  color: var(--openidea-fg-muted, #9aa0a6);
+}
+
+.empty[hidden],
+.tree[hidden],
+.status[hidden] {
+  display: none;
+}
+
+.tree {
+  padding: 4px 0;
+  outline: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--openidea-list-row-height, 24px);
+  padding-right: 10px;
+  white-space: nowrap;
+  cursor: default;
+  border-radius: 0;
+}
+
+.row:hover {
+  background: var(--openidea-bg-hover, rgba(255, 255, 255, 0.06));
+}
+
+.row[aria-selected="true"] {
+  background: var(--openidea-bg-selected, rgba(66, 133, 244, 0.25));
+}
+
+.tree:focus-visible .row[aria-selected="true"] {
+  outline: 1px solid var(--openidea-focus-ring, #4c8bf5);
+  outline-offset: -1px;
+}
+
+.chevron {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--openidea-fg-muted, #9aa0a6);
+  transition: transform 0.08s ease;
+}
+
+.chevron svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+.chevron.expanded {
+  transform: rotate(90deg);
+}
+
+.chevron.placeholder {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.item-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.item-icon svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--openidea-fg, #d4d4d4);
+}
+
+.detail {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--openidea-fg-muted, #8e949d);
+  font-size: 12px;
+  margin-left: 2px;
+}
+
+.status {
+  flex: none;
+  padding: 3px 10px;
+  border-top: 1px solid var(--openidea-border, rgba(255, 255, 255, 0.1));
+  color: var(--openidea-fg-muted, #9aa0a6);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* File & folder icon accents adapted to light/dark theme */
+.ico-folder { color: #8c96a6; }
+.ico-source { color: #3d9be9; }
+.ico-test { color: #4ec97b; }
+.ico-res { color: #e2b93d; }
+.ico-module { color: #5aa9e6; }
+.ico-kotlin { color: #9c7cff; }
+.ico-java { color: #e06c75; }
+.ico-gradle { color: #4eb2b0; }
+.ico-xml { color: #e5a55d; }
+.ico-manifest { color: #52b788; }
+.ico-toml { color: #c78d5f; }
+.ico-props { color: #7fa6c9; }
+.ico-json { color: #d9a441; }
+.ico-image { color: #b589d6; }
+.ico-muted { color: var(--openidea-fg-muted, #9aa0a6); }
+
+html[data-theme="light"] .ico-folder { color: #6b7280; }
+html[data-theme="light"] .ico-source { color: #1976d2; }
+html[data-theme="light"] .ico-test { color: #2e7d32; }
+html[data-theme="light"] .ico-res { color: #b8860b; }
+html[data-theme="light"] .ico-module { color: #1d6fb8; }
+html[data-theme="light"] .ico-kotlin { color: #7b4ce2; }
+html[data-theme="light"] .ico-java { color: #c62828; }
+html[data-theme="light"] .ico-gradle { color: #00796b; }
+html[data-theme="light"] .ico-xml { color: #c16919; }
+html[data-theme="light"] .ico-manifest { color: #2d8a5e; }
+html[data-theme="light"] .ico-toml { color: #8d5b34; }
+html[data-theme="light"] .ico-props { color: #456c8f; }
+html[data-theme="light"] .ico-json { color: #a87518; }
+html[data-theme="light"] .ico-image { color: #7e4aa6; }
