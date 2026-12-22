@@ -2,8 +2,6 @@
   "use strict";
 
   const TOOLBAR_ICONS = {
-    refresh:
-      '<path d="M13 8a5 5 0 1 1-1.3-3.4M13 3v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
     "select-opened-file":
       '<circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8 1.5v2.2M8 12.3v2.2M1.5 8h2.2M12.3 8h2.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>',
     "toggle-compact":

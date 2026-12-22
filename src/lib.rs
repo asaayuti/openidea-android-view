@@ -6,12 +6,12 @@ mod tree;
 use std::collections::BTreeSet;
 
 use openidea_plugin::views::{Body, View, ViewEvent, Viewport, Views};
-use openidea_plugin::{Error, Invocation, Plugin, host, register_plugin};
+use openidea_plugin::{Context, Error, Event, EventKind, FilesChanged, Invocation, Plugin, host, register_plugin};
 use serde::{Deserialize, Serialize};
 
 use crate::tree::{
     AndroidTreeModel, TreeRow, ancestor_keys_for_file, build_model_with_root, default_expanded,
-    expand_subtree, file_key, file_path_from_key, relative_path, render_rows,
+    expand_subtree, file_key, file_path_from_key, is_ignored, relative_path, render_rows,
 };
 
 const VIEW_ID: &str = "android-project";
@@ -269,6 +269,28 @@ impl Main {
 }
 
 impl Plugin for Main {
+    fn activate(&mut self, _ctx: &Context) -> Result<(), Error> {
+        let _ = host::subscribe(EventKind::FilesChanged);
+        Ok(())
+    }
+
+    fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
+        let Some(project) = ctx.project() else {
+            return;
+        };
+        let Ok(root) = project.root() else {
+            return;
+        };
+        let needs_refresh = events.iter().any(|event| match event {
+            Event::FilesChanged(change) => has_relevant_tree_change(change, &root),
+            _ => false,
+        });
+        if needs_refresh && self.ensure_model(ctx, true).is_ok() {
+            self.status_note = None;
+            let _ = self.push_state(None);
+        }
+    }
+
     fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
             "refresh" => {
@@ -336,6 +358,17 @@ impl Views for Main {
         }
         Ok(())
     }
+}
+
+fn has_relevant_tree_change(change: &FilesChanged, project_root: &str) -> bool {
+    change
+        .created
+        .iter()
+        .chain(change.removed.iter())
+        .any(|p| {
+            let rel = relative_path(p, project_root);
+            !rel.is_empty() && !is_ignored(&rel)
+        })
 }
 
 fn collapse_with_descendants(expanded: &mut BTreeSet<String>, key: &str) {
@@ -576,5 +609,35 @@ mod tests {
         assert!(matches!(parsed, IncomingMessage::Expand { key } if key == "mod:app/res"));
         let parsed: IncomingMessage = serde_json::from_str(r#"{"op":"activate","key":"file:settings.gradle.kts"}"#).unwrap();
         assert!(matches!(parsed, IncomingMessage::Activate { key } if key == "file:settings.gradle.kts"));
+    }
+
+    #[test]
+    fn filters_relevant_file_changes_for_auto_refresh() {
+        let root = "/home/user/project";
+
+        let only_modified = FilesChanged {
+            modified: vec![format!("{root}/app/src/main/kotlin/MainActivity.kt")],
+            ..Default::default()
+        };
+        assert!(!has_relevant_tree_change(&only_modified, root));
+
+        let ignored_build = FilesChanged {
+            created: vec![format!("{root}/app/build/intermediates/foo.class")],
+            removed: vec![format!("{root}/.gradle/cache.bin")],
+            ..Default::default()
+        };
+        assert!(!has_relevant_tree_change(&ignored_build, root));
+
+        let new_source = FilesChanged {
+            created: vec![format!("{root}/app/src/main/kotlin/NewScreen.kt")],
+            ..Default::default()
+        };
+        assert!(has_relevant_tree_change(&new_source, root));
+
+        let deleted_res = FilesChanged {
+            removed: vec!["app/src/main/res/drawable/old_icon.xml".into()],
+            ..Default::default()
+        };
+        assert!(has_relevant_tree_change(&deleted_res, root));
     }
 }

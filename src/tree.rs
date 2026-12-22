@@ -200,7 +200,7 @@ fn norm(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches("./").trim_start_matches('/').to_string()
 }
 
-fn is_ignored(rel: &str) -> bool {
+pub fn is_ignored(rel: &str) -> bool {
     rel.split('/').any(|seg| matches!(seg, ".git" | ".gradle" | ".idea" | ".openidea" | "build"))
 }
 
